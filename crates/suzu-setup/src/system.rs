@@ -55,10 +55,12 @@ fn system_tool(path: &str) -> io::Result<Command> {
     Ok(Command::new(known_folder(&FOLDERID_System)?.join(path)))
 }
 
-/// Creates a restore point, and makes sure that it is really there. Windows
+/// Creates a restore point unless ours is there already: each new one can push
+/// out older ones, which may be the user's own. Then makes sure that it is really there. Windows
 /// does nothing, without an error, when System Restore is off.
 pub fn create_restore_point() -> io::Result<()> {
     let script = "$ErrorActionPreference = 'Stop'; \
+        if (Get-ComputerRestorePoint | Where-Object Description -eq 'Before Suzu engine') { exit 0 }; \
         Checkpoint-Computer -Description 'Before Suzu engine' -RestorePointType APPLICATION_INSTALL; \
         $last = Get-ComputerRestorePoint | Sort-Object SequenceNumber | Select-Object -Last 1; \
         if ($last.Description -ne 'Before Suzu engine') { exit 1 }";

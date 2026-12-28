@@ -78,7 +78,10 @@ impl fmt::Display for Step {
             }
         };
         match self {
-            Self::RestorePoint => write!(f, "create a restore point named \"Before Suzu engine\""),
+            Self::RestorePoint => write!(
+                f,
+                "create a restore point named \"Before Suzu engine\", unless there is one"
+            ),
             Self::MakeFolder(path) => write!(f, "make the folder {}", path.display()),
             Self::CopyFile { from, to } => {
                 write!(f, "copy {}\n      to {}", from.display(), to.display())
