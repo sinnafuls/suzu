@@ -2943,6 +2943,7 @@ name = "suzu-setup"
 version = "0.1.0"
 dependencies = [
  "suzu-apo",
+ "suzu-core",
  "windows 0.101.0",
 ]
 

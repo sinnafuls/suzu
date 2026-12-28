@@ -27,3 +27,9 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 suzu-apo = { path = "../suzu-apo" }
+suzu-core = { path = "../suzu-core" }
+
+# Measures the real output. Its calculations have tests.
+[[example]]
+name = "measure"
+test = true
