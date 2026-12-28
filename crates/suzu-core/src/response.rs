@@ -15,17 +15,17 @@ pub struct CurvePoint {
 /// It stops short of 20 kHz when the sample rate is too low to reach it.
 pub fn response(bands: &[Band], sample_rate: f64) -> Result<Vec<CurvePoint>, EqError> {
     let sum = Sum::new(bands, sample_rate)?;
-    let (low, high) = (*FREQ_RANGE.start(), FREQ_RANGE.end().min(sum.top_hz()));
-    Ok(sum.sample(low, high, CURVE_POINTS))
+    Ok(sum.sample(CURVE_POINTS))
 }
 
-/// Highest point of the summed curve, searched from 0 Hz to half the sample
-/// rate. A shelf near either end of the audible range peaks outside it.
+/// Highest point of the summed curve between 20 Hz and 20 kHz.
+///
+/// A shelf can keep rising outside that range. It is left out on purpose, as in
+/// AutoEq: music has little there, and covering it would cost volume.
 pub fn peak_db(bands: &[Band], sample_rate: f64) -> Result<f64, EqError> {
     let sum = Sum::new(bands, sample_rate)?;
-    let nyquist = sample_rate / 2.0;
-    let points = sum.sample(1.0, nyquist, 2 * CURVE_POINTS);
-    let mut peak = sum.gain_db(0.0);
+    let points = sum.sample(2 * CURVE_POINTS);
+    let mut peak = f64::NEG_INFINITY;
     for (i, point) in points.iter().enumerate() {
         let left = points[i.saturating_sub(1)];
         let right = points[(i + 1).min(points.len() - 1)];
@@ -82,7 +82,8 @@ impl Sum {
             .sum()
     }
 
-    fn sample(&self, low: f64, high: f64, count: usize) -> Vec<CurvePoint> {
+    fn sample(&self, count: usize) -> Vec<CurvePoint> {
+        let (low, high) = (*FREQ_RANGE.start(), FREQ_RANGE.end().min(self.top_hz()));
         let step = (high / low).ln() / (count - 1) as f64;
         let mut freqs: Vec<f64> = (0..count)
             .map(|i| (low * (step * i as f64).exp()).min(high))

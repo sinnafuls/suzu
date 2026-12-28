@@ -63,32 +63,20 @@ fn whole_curve_matches_the_analogue_formulas() {
     }
 }
 
-/// AutoEq worked out its own preamp for each preset, from the audible range
-/// only. Our curve should agree there. Auto preamp may cut more, because it
-/// also covers what lies outside.
+/// AutoEq worked out its own preamp for each preset. Ours should agree, give or
+/// take the rounding to 0.1 dB. Only at the common rates: AutoEq gives one value
+/// for all of them, but treble filters change shape slightly at higher ones.
 #[test]
-fn audible_peak_agrees_with_autoeq() {
-    for (name, eq) in profiles() {
-        let Preamp::Manual(theirs) = eq.preamp else {
-            continue; // Flat
-        };
-        let curve = response(&eq.bands, 48_000.0).unwrap();
-        let top = curve
-            .iter()
-            .max_by(|a, b| a.gain_db.total_cmp(&b.gain_db))
-            .unwrap();
-        let at_dc: f64 = eq
-            .bands
-            .iter()
-            .map(|b| Biquad::design(b, 48_000.0).unwrap().gain_db(0.0, 48_000.0))
-            .sum();
-        let auto = auto_preamp_db(&eq.bands, 48_000.0).unwrap();
-        println!(
-            "{name}: AutoEq preamp {theirs}, audible peak {:+.2} at {:.0} Hz, {at_dc:+.2} at 0 Hz, auto preamp {auto}",
-            top.gain_db, top.freq_hz
-        );
-        assert!((top.gain_db + theirs).abs() < 0.15, "{name}");
-        assert!(auto <= -top.gain_db, "{name}");
+fn auto_preamp_agrees_with_autoeq() {
+    for rate in [44_100.0, 48_000.0] {
+        for (name, eq) in profiles() {
+            let Preamp::Manual(theirs) = eq.preamp else {
+                continue; // Flat
+            };
+            let ours = auto_preamp_db(&eq.bands, rate).unwrap();
+            println!("{name} at {rate}: AutoEq {theirs} dB, Suzu {ours} dB");
+            assert!((ours - theirs).abs() < 0.15, "{name} at {rate}");
+        }
     }
 }
 
@@ -137,12 +125,12 @@ fn auto_preamp_rounds_towards_more_cut() {
 }
 
 #[test]
-fn auto_preamp_covers_peaks_outside_the_audible_range() {
-    // Half the gain at Fc, nearly all of it above 20 kHz or below 20 Hz.
+fn auto_preamp_ignores_what_is_outside_the_audible_range() {
+    // Half the gain at Fc, and nearly all of the rest above 20 kHz or below 20 Hz.
     let high = [band(HighShelf, 20_000.0, 12.0, 0.7)];
-    assert!(auto_preamp_db(&high, 192_000.0).unwrap() < -11.5);
+    assert_eq!(auto_preamp_db(&high, 192_000.0).unwrap(), -6.0);
     let low = [band(LowShelf, 20.0, 12.0, 0.7)];
-    assert_eq!(auto_preamp_db(&low, 48_000.0).unwrap(), -12.0);
+    assert_eq!(auto_preamp_db(&low, 48_000.0).unwrap(), -6.0);
 }
 
 /// Compares the peak search with a grid about 100 times finer.
@@ -159,7 +147,7 @@ fn no_enabled_curve_rises_above_its_auto_preamp() {
             .collect();
         let steps = 100_000;
         let brute = (0..=steps)
-            .map(|i| (rate / 2.0).powf(f64::from(i) / f64::from(steps)))
+            .map(|i| 20.0 * 1_000f64.powf(f64::from(i) / f64::from(steps)))
             .map(|f| filters.iter().map(|b| b.gain_db(f, rate)).sum::<f64>())
             .fold(f64::NEG_INFINITY, f64::max);
         let peak = peak_db(&bands, rate).unwrap();

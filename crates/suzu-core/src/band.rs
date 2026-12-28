@@ -89,7 +89,8 @@ impl Eq {
         }
     }
 
-    /// How far a full-scale tone can go over 0 dB. Zero means it cannot.
+    /// How far a full-scale tone between 20 Hz and 20 kHz can go over 0 dB. Zero
+    /// means it cannot.
     pub fn overshoot_db(&self, sample_rate: f64) -> Result<f64, EqError> {
         let total = peak_db(&self.bands, sample_rate)? + self.preamp_db(sample_rate)?;
         Ok(total.max(0.0))
