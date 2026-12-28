@@ -4,18 +4,27 @@
 //! identity and owns our lifetime. The `windows` crate cannot build such an
 //! object, so the layout is spelled out here.
 
+use std::cell::UnsafeCell;
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use suzu_core::{Chain, Processor};
 
 use windows::Win32::Foundation::{
     CLASS_E_NOAGGREGATION, E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, E_POINTER, E_UNEXPECTED,
     HANDLE, S_FALSE, S_OK,
 };
 use windows::Win32::Media::Audio::Apo::*;
+use windows::Win32::Media::Audio::PKEY_AudioEndpoint_GUID;
+use windows::Win32::Media::KernelStreaming::AUDIO_EFFECT_TYPE_EQUALIZER;
 use windows::Win32::System::Com::CoTaskMemAlloc;
+use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface};
 
 use crate::format::Format;
+use crate::handover::Receiver;
+use crate::worker::{Output, Worker, is_guid};
 use crate::{CLSID_SUZU, IN_USE, guard};
 
 /// The first five fields are what COM sees: a pointer to any of them is an
@@ -33,9 +42,73 @@ struct Apo {
     /// The object that owns this one, or null. It is not counted, as COM asks.
     outer: *mut c_void,
     initialized: AtomicBool,
-    locked: AtomicBool,
+    /// The `{guid}` of the output, if Windows told us.
+    output: OnceLock<String>,
     channels: AtomicU32,
     max_frames: AtomicU32,
+    /// One of the four below. Whoever moves it out of `UNLOCKED` or `LOCKED` has
+    /// `sound` to itself until it moves it back.
+    phase: AtomicU32,
+    sound: UnsafeCell<Option<Sound>>,
+    /// After a panic it only passes sound through, for good.
+    broken: AtomicBool,
+}
+
+const UNLOCKED: u32 = 0;
+const LOCKED: u32 = 1;
+const PROCESSING: u32 = 2;
+const CHANGING: u32 = 3;
+
+/// What `LockForProcess` prepares, so that `APOProcess` need not allocate.
+struct Sound {
+    processor: Processor,
+    /// `None` when the output is not known, and so has no EQ.
+    news: Option<(Receiver<Chain>, Worker)>,
+}
+
+impl Sound {
+    fn new(output: Option<&String>, format: Format) -> Option<Self> {
+        let sample_rate = f64::from(format.rate);
+        let started = output.and_then(|guid| {
+            let output = Output {
+                guid: guid.clone(),
+                sample_rate,
+                channels: format.channels,
+            };
+            Worker::start(output).ok()
+        });
+        let (chain, news) = match started {
+            Some((worker, chain, receiver)) => (chain, Some((receiver, worker))),
+            None => (Chain::flat(sample_rate).ok()?, None),
+        };
+        Some(Self {
+            processor: Processor::new(chain),
+            news,
+        })
+    }
+
+    /// Runs on the audio thread. Returns whether there is anything to hear.
+    fn process(&mut self, samples: &mut [f32], channels: usize, silent: bool) -> bool {
+        if let Some((receiver, _)) = &mut self.news
+            && let Some(chain) = receiver.take()
+        {
+            // It fails only for another sample rate, which the worker never uses.
+            let _ = self.processor.set_chain(chain);
+        }
+        // Bit for bit what came in, also when that is over full scale.
+        if self.processor.is_flat() {
+            return !silent;
+        }
+        let quiet = silent && self.processor.has_died_away();
+        if quiet {
+            return false;
+        }
+        self.processor.process(samples, channels);
+        for sample in samples {
+            *sample = sample.clamp(-1.0, 1.0);
+        }
+        true
+    }
 }
 
 const OBJECT: usize = 1;
@@ -104,9 +177,12 @@ pub unsafe fn create(outer: *mut c_void, interface: &GUID, object: *mut *mut c_v
         references: AtomicU32::new(1),
         outer,
         initialized: AtomicBool::new(false),
-        locked: AtomicBool::new(false),
+        output: OnceLock::new(),
         channels: AtomicU32::new(0),
         max_frames: AtomicU32::new(0),
+        phase: AtomicU32::new(UNLOCKED),
+        sound: UnsafeCell::new(None),
+        broken: AtomicBool::new(false),
     }));
     IN_USE.fetch_add(1, Ordering::SeqCst);
     // SAFETY: `apo` is live with one reference, which `own_release` gives up
@@ -135,6 +211,12 @@ impl Apo {
         } else {
             self.outer
         }
+    }
+
+    /// On an error it returns the phase that was found instead.
+    fn change_phase(&self, from: u32, to: u32) -> Result<u32, u32> {
+        self.phase
+            .compare_exchange(from, to, Ordering::AcqRel, Ordering::Relaxed)
     }
 }
 
@@ -184,7 +266,9 @@ unsafe extern "system" fn own_release(this: *mut c_void) -> u32 {
             .fetch_sub(1, Ordering::AcqRel)
             - 1;
         if left == 0 {
-            drop(Box::from_raw(this.cast::<Apo>()));
+            // This ends the worker too, if Windows forgot to unlock.
+            let apo = Box::from_raw(this.cast::<Apo>());
+            guard((), || drop(apo));
             IN_USE.fetch_sub(1, Ordering::SeqCst);
         }
         left
@@ -298,11 +382,39 @@ unsafe extern "system" fn initialize(this: *mut c_void, size: u32, data: *const 
     }
     // SAFETY: `this` is a live interface in this slot.
     let apo = unsafe { from_slot::<OBJECT>(this) };
-    // The data tells which output this is. Passing sound through needs none.
     if apo.initialized.swap(true, Ordering::AcqRel) {
         return APOERR_ALREADY_INITIALIZED;
     }
+    // Without a known output it still passes sound through.
+    // SAFETY: `data` holds `size` bytes.
+    if let Some(guid) = guard(None, || unsafe { output_guid(size, data) }) {
+        let _ = apo.output.set(guid);
+    }
     S_OK
+}
+
+/// Which output this effect is for.
+///
+/// # Safety
+/// `data` must be valid for `size` bytes, as Windows fills them.
+unsafe fn output_guid(size: u32, data: *const u8) -> Option<String> {
+    // The later versions of this structure only add to the end.
+    if (size as usize) < size_of::<APOInitSystemEffects>() {
+        return None;
+    }
+    // SAFETY: both fields are inside the data. Neither has to be aligned. The
+    // property store stays Windows' own, and lives until this call returns.
+    unsafe {
+        let base = data.cast::<APOInitBaseStruct>().read_unaligned();
+        if base.cbSize != size || base.clsid != CLSID_SUZU {
+            return None;
+        }
+        let at = std::mem::offset_of!(APOInitSystemEffects, pAPOEndpointProperties);
+        let store = data.add(at).cast::<*mut c_void>().read_unaligned();
+        let store = IPropertyStore::from_raw_borrowed(&store)?;
+        let guid = store.GetValue(&PKEY_AudioEndpoint_GUID).ok()?.to_string();
+        is_guid(&guid).then_some(guid)
+    }
 }
 
 /// The same for input and output, since both must be alike.
@@ -373,7 +485,7 @@ unsafe extern "system" fn lock_for_process(
             if !apo.initialized.load(Ordering::Acquire) {
                 return APOERR_NOT_INITIALIZED;
             }
-            if apo.locked.load(Ordering::Acquire) {
+            if apo.phase.load(Ordering::Acquire) != UNLOCKED {
                 return APOERR_APO_LOCKED;
             }
             if inputs != 1 || outputs != 1 {
@@ -399,8 +511,16 @@ unsafe extern "system" fn lock_for_process(
             apo.channels.store(format_in.channels, Ordering::Release);
             apo.max_frames
                 .store(input.u32MaxFrameCount, Ordering::Release);
-            apo.locked.store(true, Ordering::Release);
-            S_OK
+            if apo.change_phase(UNLOCKED, CHANGING).is_err() {
+                return APOERR_APO_LOCKED;
+            }
+            // SAFETY: this phase gives us `sound`.
+            let sound = guard(None, || Sound::new(apo.output.get(), format_in));
+            let ready = sound.is_some();
+            *apo.sound.get() = sound;
+            let phase = if ready { LOCKED } else { UNLOCKED };
+            apo.phase.store(phase, Ordering::Release);
+            if ready { S_OK } else { E_UNEXPECTED }
         }
     })
 }
@@ -408,11 +528,20 @@ unsafe extern "system" fn lock_for_process(
 unsafe extern "system" fn unlock_for_process(this: *mut c_void) -> HRESULT {
     // SAFETY: `this` is a live interface in this slot.
     let apo = unsafe { from_slot::<CONFIGURATION>(this) };
-    if apo.locked.swap(false, Ordering::AcqRel) {
-        S_OK
-    } else {
-        APOERR_ALREADY_UNLOCKED
+    while let Err(phase) = apo.change_phase(LOCKED, CHANGING) {
+        // Windows should not do this during `APOProcess`, but if it does, that
+        // is over in a moment.
+        if phase != PROCESSING {
+            return APOERR_ALREADY_UNLOCKED;
+        }
+        std::thread::yield_now();
     }
+    // SAFETY: this phase gives us `sound`.
+    let sound = unsafe { (*apo.sound.get()).take() };
+    // Waits for the worker to end.
+    guard((), || drop(sound));
+    apo.phase.store(UNLOCKED, Ordering::Release);
+    S_OK
 }
 
 // IAudioProcessingObjectRT. Nothing below may allocate, lock or wait.
@@ -442,26 +571,59 @@ unsafe extern "system" fn process(
                 (*input).u32BufferFlags,
             );
             let to = (*output).pBuffer as *mut f32;
-            let fits = frames <= apo.max_frames.load(Ordering::Relaxed);
-            if !apo.locked.load(Ordering::Relaxed) || !fits || to.is_null() {
+            let sane = !to.is_null()
+                && to.is_aligned()
+                && from.is_aligned()
+                && (flags == BUFFER_SILENT || flags == BUFFER_VALID && !from.is_null());
+            if !sane || apo.change_phase(LOCKED, PROCESSING).is_err() {
                 (*output).u32ValidFrameCount = 0;
                 (*output).u32BufferFlags = BUFFER_INVALID;
                 return;
             }
-            let samples = frames as usize * apo.channels.load(Ordering::Relaxed) as usize;
-            if flags == BUFFER_VALID && !from.is_null() {
-                // Input and output are often the same buffer.
-                if from != to.cast_const() {
-                    std::ptr::copy(from, to, samples);
-                }
-            } else if flags == BUFFER_SILENT {
-                // The buffer may hold anything then.
-                std::ptr::write_bytes(to, 0, samples);
+            let _back = BackToLocked(&apo.phase);
+            if frames > apo.max_frames.load(Ordering::Relaxed) {
+                (*output).u32ValidFrameCount = 0;
+                (*output).u32BufferFlags = BUFFER_INVALID;
+                return;
             }
+            let channels = apo.channels.load(Ordering::Relaxed) as usize;
+            let count = frames as usize * channels;
+            let silent = flags == BUFFER_SILENT;
+            if silent {
+                // The buffer may hold anything then.
+                std::ptr::write_bytes(to, 0, count);
+            } else if from != to.cast_const() {
+                std::ptr::copy(from, to, count);
+            }
+            // From here on the output is sound as it came in, so a panic below
+            // leaves something to play.
             (*output).u32ValidFrameCount = frames;
             (*output).u32BufferFlags = flags;
+            if apo.broken.load(Ordering::Relaxed) {
+                return;
+            }
+            let samples = std::slice::from_raw_parts_mut(to, count);
+            // SAFETY: the phase gives us `sound`.
+            let heard = guard(None, || {
+                let sound = (*apo.sound.get()).as_mut()?;
+                Some(sound.process(samples, channels, silent))
+            });
+            match heard {
+                Some(true) => (*output).u32BufferFlags = BUFFER_VALID,
+                Some(false) => {}
+                None => apo.broken.store(true, Ordering::Relaxed),
+            }
         }
     });
+}
+
+/// Ends `PROCESSING`, whichever way `APOProcess` returns.
+struct BackToLocked<'a>(&'a AtomicU32);
+
+impl Drop for BackToLocked<'_> {
+    fn drop(&mut self) {
+        self.0.store(LOCKED, Ordering::Release);
+    }
 }
 
 unsafe extern "system" fn same_frames(_this: *mut c_void, frames: u32) -> u32 {
@@ -470,7 +632,7 @@ unsafe extern "system" fn same_frames(_this: *mut c_void, frames: u32) -> u32 {
 
 // IAudioSystemEffects2
 
-/// None to list: sound passes through unchanged.
+/// What Windows may tell apps about us: there is an equaliser.
 unsafe extern "system" fn get_effects_list(
     _this: *mut c_void,
     effects: *mut *mut GUID,
@@ -480,10 +642,18 @@ unsafe extern "system" fn get_effects_list(
     if effects.is_null() || count.is_null() {
         return E_POINTER;
     }
-    // SAFETY: neither is null, and COM passes valid pointers.
+    // SAFETY: neither is null, and COM passes valid pointers. The memory is
+    // large enough and aligned, and the caller frees it with `CoTaskMemFree`.
     unsafe {
         effects.write(std::ptr::null_mut());
         count.write(0);
+        let list = CoTaskMemAlloc(size_of::<GUID>()).cast::<GUID>();
+        if list.is_null() {
+            return E_OUTOFMEMORY;
+        }
+        list.write(AUDIO_EFFECT_TYPE_EQUALIZER);
+        effects.write(list);
+        count.write(1);
     }
     S_OK
 }
@@ -508,5 +678,39 @@ mod tests {
     #[test]
     fn a_panic_stays_inside() {
         assert_eq!(guard(7, || panic!("on purpose")), 7);
+    }
+
+    /// Whatever goes wrong with the EQ, the sound goes on without it.
+    #[test]
+    fn a_broken_eq_passes_sound_through() {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: a live object of our own, used by this thread alone.
+        unsafe {
+            create(std::ptr::null_mut(), &IUnknown::IID, &mut raw).unwrap();
+            let apo = from_slot::<0>(raw);
+            apo.channels.store(2, Ordering::Relaxed);
+            apo.max_frames.store(480, Ordering::Relaxed);
+            // Locked, but with nothing prepared, which cannot really happen.
+            apo.phase.store(LOCKED, Ordering::Relaxed);
+            let mut samples = [0.5_f32, -2.0, f32::NAN, 0.1];
+            let bits = samples.map(f32::to_bits);
+            let input = APO_CONNECTION_PROPERTY {
+                pBuffer: samples.as_mut_ptr() as usize,
+                u32ValidFrameCount: 2,
+                u32BufferFlags: BUFFER_VALID,
+                u32Signature: 0,
+            };
+            for _ in 0..2 {
+                let mut output = input;
+                let mut to = &raw mut output;
+                let this = raw.cast::<*const c_void>().add(REALTIME).cast();
+                process(this, 1, &(&raw const input), 1, &mut to);
+                assert_eq!(samples.map(f32::to_bits), bits);
+                assert_eq!(output.u32BufferFlags, BUFFER_VALID);
+                assert_eq!(apo.phase.load(Ordering::Relaxed), LOCKED);
+                assert!(apo.broken.load(Ordering::Relaxed));
+            }
+            own_release(raw);
+        }
     }
 }

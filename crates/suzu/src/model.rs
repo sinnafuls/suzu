@@ -3,10 +3,9 @@
 use std::collections::HashMap;
 use std::io;
 
-use suzu_core::{Eq, Import, Preamp};
+use suzu_core::{DeviceEq, Eq, Import, Preamp};
 use suzu_setup::OutputDevice;
 
-use crate::live::DeviceEq;
 use crate::store::{Profile, Source, State, Store, new_id};
 
 const DEFAULT_RATE: f64 = 48_000.0;

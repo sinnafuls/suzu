@@ -13,7 +13,7 @@ const RATES: RangeInclusive<f32> = 8_000.0..=768_000.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Format {
     pub channels: u32,
-    rate: f32,
+    pub rate: f32,
     mask: u32,
 }
 

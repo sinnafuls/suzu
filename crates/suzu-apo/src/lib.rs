@@ -1,7 +1,8 @@
 //! Suzu's audio engine: a DLL that Windows' audio service loads.
 //!
-//! For now it passes sound through unchanged. A fault in here stops all sound
-//! on the PC, so every entry point catches panics and checks its pointers.
+//! It plays what `active.toml` says, and passes sound through unchanged when
+//! that says nothing. A fault in here stops all sound on the PC, so every entry
+//! point catches panics and checks its pointers.
 
 // The linker would like these exports marked private, which only matters for an
 // import library that nobody uses.
@@ -10,6 +11,8 @@
 mod apo;
 mod factory;
 mod format;
+mod handover;
+mod worker;
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -21,6 +24,8 @@ use windows::Win32::Foundation::{
 use windows::core::{GUID, HRESULT};
 
 pub use apo::registration;
+#[doc(hidden)]
+pub use worker::use_folder;
 
 /// Suzu's effect, as registered with Windows.
 pub const CLSID_SUZU: GUID = GUID::from_u128(0xe84fd9d9_d2bb_4827_b46b_e60add7e5a2e);

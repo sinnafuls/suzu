@@ -19,6 +19,18 @@ pub(crate) struct State {
     z2: f64,
 }
 
+impl State {
+    pub(crate) fn is_below(&self, limit: f64) -> bool {
+        self.z1.abs() < limit && self.z2.abs() < limit
+    }
+
+    pub(crate) fn drop_below(&mut self, limit: f64) {
+        if self.is_below(limit) {
+            *self = Self::default();
+        }
+    }
+}
+
 impl Biquad {
     /// RBJ Audio EQ Cookbook. Ignores `band.enabled`.
     pub fn design(band: &Band, sample_rate: f64) -> Result<Self, EqError> {

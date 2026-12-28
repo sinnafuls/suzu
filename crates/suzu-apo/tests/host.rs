@@ -1,24 +1,26 @@
 //! Loads the finished DLL and uses it as Windows' audio engine would, in this
 //! process. Nothing is registered and no sound is played.
 //!
-//! `SUZU_APO_DLL` picks another DLL, such as the release build.
+//! `SUZU_APO_DLL` picks another DLL, such as the release build. These tests name
+//! no output, so the DLL reads and writes no file.
+
+mod common;
 
 use std::ffi::c_void;
-use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
+use common::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Media::Audio::Apo::*;
-use windows::Win32::Media::Audio::WAVEFORMATEX;
+use windows::Win32::Media::KernelStreaming::AUDIO_EFFECT_TYPE_EQUALIZER;
 use windows::Win32::System::Com::{CoTaskMemFree, IClassFactory};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::core::{BOOL, GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, s};
+use windows::core::{GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, s};
 
 const CLSID: GUID = GUID::from_u128(0xe84fd9d9_d2bb_4827_b46b_e60add7e5a2e);
-const FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 const PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
 
 type GetClassObject =
@@ -73,186 +75,16 @@ impl Dll {
     }
 
     fn effect(&self) -> Effect {
-        let object: IAudioProcessingObject =
-            unsafe { self.factory().CreateInstance(None) }.unwrap();
-        Effect {
-            realtime: object.cast().unwrap(),
-            configuration: object.cast().unwrap(),
-            object,
-        }
+        Effect::new(&self.factory())
     }
 }
 
-struct Effect {
-    object: IAudioProcessingObject,
-    realtime: IAudioProcessingObjectRT,
-    configuration: IAudioProcessingObjectConfiguration,
-}
-
-impl Effect {
-    fn lock(&self, input: &IAudioMediaType, output: &IAudioMediaType, frames: [u32; 2]) -> HRESULT {
-        let descriptor = |media: &IAudioMediaType, frames| APO_CONNECTION_DESCRIPTOR {
-            u32MaxFrameCount: frames,
-            // The audio engine keeps its own reference.
-            pFormat: ManuallyDrop::new(Some(media.clone())),
-            u32Signature: u32::from_be_bytes(*b"ACDS"),
-            ..Default::default()
-        };
-        let mut from = descriptor(input, frames[0]);
-        let mut to = descriptor(output, frames[1]);
-        let result = unsafe {
-            let vtable = Interface::vtable(&self.configuration);
-            (vtable.LockForProcess)(
-                self.configuration.as_raw(),
-                1,
-                &(&raw const from),
-                1,
-                &(&raw const to),
-            )
-        };
-        unsafe {
-            ManuallyDrop::drop(&mut from.pFormat);
-            ManuallyDrop::drop(&mut to.pFormat);
-        }
-        result
-    }
-
-    fn ready(dll: &Dll, channels: u32, frames: u32) -> Self {
-        let effect = dll.effect();
-        let media = media(FLOAT, channels, 32, 192_000.0);
-        unsafe { effect.object.Initialize(&[]) }.unwrap();
-        effect.lock(&media, &media, [frames, frames]).unwrap();
-        effect
-    }
-
-    /// Returns the output's frame count and flags.
-    fn process(
-        &self,
-        from: *const f32,
-        to: *mut f32,
-        frames: u32,
-        flags: APO_BUFFER_FLAGS,
-    ) -> (u32, APO_BUFFER_FLAGS) {
-        let input = APO_CONNECTION_PROPERTY {
-            pBuffer: from as usize,
-            u32ValidFrameCount: frames,
-            u32BufferFlags: flags,
-            u32Signature: u32::from_be_bytes(*b"ACPS"),
-        };
-        let mut output = APO_CONNECTION_PROPERTY {
-            pBuffer: to as usize,
-            u32ValidFrameCount: 12_345,
-            ..input
-        };
-        let mut to = &raw mut output;
-        unsafe {
-            let vtable = Interface::vtable(&self.realtime);
-            (vtable.APOProcess)(self.realtime.as_raw(), 1, &(&raw const input), 1, &mut to);
-        }
-        (output.u32ValidFrameCount, output.u32BufferFlags)
-    }
-}
-
-/// A stand-in for the audio engine's format object.
-#[repr(C)]
-struct Media {
-    vtable: &'static IAudioMediaType_Vtbl,
-    references: AtomicU32,
-    format: UNCOMPRESSEDAUDIOFORMAT,
-    compressed: bool,
-}
-
-static LIVE_MEDIA: AtomicU32 = AtomicU32::new(0);
-
-static MEDIA: IAudioMediaType_Vtbl = {
-    unsafe extern "system" fn query(
-        this: *mut c_void,
-        iid: *const GUID,
-        out: *mut *mut c_void,
-    ) -> HRESULT {
-        unsafe {
-            if *iid != IUnknown::IID && *iid != IAudioMediaType::IID {
-                *out = std::ptr::null_mut();
-                return E_NOINTERFACE;
-            }
-            add(this);
-            *out = this;
-            S_OK
-        }
-    }
-    unsafe extern "system" fn add(this: *mut c_void) -> u32 {
-        unsafe {
-            (*this.cast::<Media>())
-                .references
-                .fetch_add(1, Ordering::SeqCst)
-                + 1
-        }
-    }
-    unsafe extern "system" fn release(this: *mut c_void) -> u32 {
-        unsafe {
-            let left = (*this.cast::<Media>())
-                .references
-                .fetch_sub(1, Ordering::SeqCst)
-                - 1;
-            if left == 0 {
-                drop(Box::from_raw(this.cast::<Media>()));
-                LIVE_MEDIA.fetch_sub(1, Ordering::SeqCst);
-            }
-            left
-        }
-    }
-    unsafe extern "system" fn compressed(this: *mut c_void, out: *mut BOOL) -> HRESULT {
-        unsafe { *out = (*this.cast::<Media>()).compressed.into() };
-        S_OK
-    }
-    unsafe extern "system" fn equal(_: *mut c_void, _: *mut c_void, _: *mut u32) -> HRESULT {
-        E_NOTIMPL
-    }
-    unsafe extern "system" fn wave(_: *mut c_void) -> *mut WAVEFORMATEX {
-        std::ptr::null_mut()
-    }
-    unsafe extern "system" fn uncompressed(
-        this: *mut c_void,
-        out: *mut UNCOMPRESSEDAUDIOFORMAT,
-    ) -> HRESULT {
-        unsafe { *out = (*this.cast::<Media>()).format };
-        S_OK
-    }
-    IAudioMediaType_Vtbl {
-        base__: IUnknown_Vtbl {
-            QueryInterface: query,
-            AddRef: add,
-            Release: release,
-        },
-        IsCompressedFormat: compressed,
-        IsEqual: equal,
-        GetAudioFormat: wave,
-        GetUncompressedAudioFormat: uncompressed,
-    }
-};
-
-fn make_media(format: UNCOMPRESSEDAUDIOFORMAT, compressed: bool) -> IAudioMediaType {
-    LIVE_MEDIA.fetch_add(1, Ordering::SeqCst);
-    let media = Box::new(Media {
-        vtable: &MEDIA,
-        references: AtomicU32::new(1),
-        format,
-        compressed,
-    });
-    let _ = media.vtable;
-    unsafe { IAudioMediaType::from_raw(Box::into_raw(media).cast()) }
-}
-
-fn media(kind: GUID, channels: u32, bits: u32, rate: f32) -> IAudioMediaType {
-    let format = UNCOMPRESSEDAUDIOFORMAT {
-        guidFormatType: kind,
-        dwSamplesPerFrame: channels,
-        dwBytesPerSampleContainer: bits / 8,
-        dwValidBitsPerSample: bits,
-        fFramesPerSecond: rate,
-        dwChannelMask: 3,
-    };
-    make_media(format, false)
+fn ready(dll: &Dll, channels: u32, frames: u32) -> Effect {
+    let effect = dll.effect();
+    let media = media(FLOAT, channels, 32, 192_000.0);
+    unsafe { effect.object.Initialize(&[]) }.unwrap();
+    effect.lock(&media, &media, [frames, frames]).unwrap();
+    effect
 }
 
 /// Calls the format check directly, to see its exact result.
@@ -572,20 +404,11 @@ fn it_describes_itself() {
         effects
             .GetEffectsList(&mut list, &mut count, HANDLE::default())
             .unwrap();
-        assert!(list.is_null() && count == 0);
+        assert_eq!((*list, count), (AUDIO_EFFECT_TYPE_EQUALIZER, 1));
+        CoTaskMemFree(Some(list.cast()));
         assert_eq!(effect.realtime.CalcInputFrames(441), 441);
         assert_eq!(effect.realtime.CalcOutputFrames(441), 441);
     }
-}
-
-fn random(seed: &mut u64) -> u32 {
-    *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-    (*seed >> 32) as u32
-}
-
-/// Every bit pattern there is, also NaN, infinity and denormals.
-fn noise(len: usize, seed: &mut u64) -> Vec<f32> {
-    (0..len).map(|_| f32::from_bits(random(seed))).collect()
 }
 
 fn bits(samples: &[f32]) -> Vec<u32> {
@@ -597,7 +420,7 @@ fn sound_passes_through_bit_for_bit() {
     let dll = Dll::load();
     let mut seed = 1;
     for channels in [1, 2, 6, 8] {
-        let effect = Effect::ready(&dll, channels, 480);
+        let effect = ready(&dll, channels, 480);
         assert_eq!(
             unsafe { effect.object.GetInputChannelCount() }.unwrap(),
             channels
@@ -656,7 +479,7 @@ fn sound_passes_through_bit_for_bit() {
 #[test]
 fn an_hour_of_sound() {
     let dll = Dll::load();
-    let effect = Effect::ready(&dll, 2, 1_920);
+    let effect = ready(&dll, 2, 1_920);
     let mut seed = 3;
     let from = noise(3_840, &mut seed);
     let wanted = bits(&from);
@@ -691,7 +514,7 @@ fn many_effects_on_many_threads() {
             scope.spawn(move || {
                 let mut seed = thread;
                 for _ in 0..2_000 {
-                    let effect = Effect::ready(dll, 2, 480);
+                    let effect = ready(dll, 2, 480);
                     let from = noise(64, &mut seed);
                     let mut to = vec![0.0; 64];
                     effect.process(from.as_ptr(), to.as_mut_ptr(), 32, BUFFER_VALID);

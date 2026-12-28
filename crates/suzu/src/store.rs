@@ -7,12 +7,10 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use suzu_core::{Band, BandKind, Eq, Preamp};
+use suzu_core::{Band, BandFile, DeviceEq, Eq, FILE_LIMIT, Preamp};
 use suzu_setup::process::Lock;
 
-use crate::live::{self, DeviceEq};
-
-const FILE_LIMIT: u64 = 64 * 1024;
+use crate::live;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Profile {
@@ -353,24 +351,6 @@ struct EqFile {
     bands: Vec<BandFile>,
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct BandFile {
-    on: bool,
-    #[serde(rename = "type")]
-    kind: KindFile,
-    freq_hz: f64,
-    gain_db: f64,
-    q: f64,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum KindFile {
-    Peak,
-    LowShelf,
-    HighShelf,
-}
-
 fn parse_profile(id: &str, text: &str) -> io::Result<Profile> {
     let file: ProfileFile = toml::from_str(text).map_err(io::Error::other)?;
     Ok(Profile {
@@ -408,38 +388,6 @@ impl From<&Eq> for EqFile {
                 Preamp::Manual(db) => Some(db),
             },
             bands: eq.bands.iter().map(BandFile::from).collect(),
-        }
-    }
-}
-
-impl From<BandFile> for Band {
-    fn from(b: BandFile) -> Self {
-        Self {
-            enabled: b.on,
-            kind: match b.kind {
-                KindFile::Peak => BandKind::Peak,
-                KindFile::LowShelf => BandKind::LowShelf,
-                KindFile::HighShelf => BandKind::HighShelf,
-            },
-            freq_hz: b.freq_hz,
-            gain_db: b.gain_db,
-            q: b.q,
-        }
-    }
-}
-
-impl From<&Band> for BandFile {
-    fn from(b: &Band) -> Self {
-        Self {
-            on: b.enabled,
-            kind: match b.kind {
-                BandKind::Peak => KindFile::Peak,
-                BandKind::LowShelf => KindFile::LowShelf,
-                BandKind::HighShelf => KindFile::HighShelf,
-            },
-            freq_hz: b.freq_hz,
-            gain_db: b.gain_db,
-            q: b.q,
         }
     }
 }

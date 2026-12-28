@@ -192,3 +192,22 @@ fn extreme_bands_decay_to_silence() {
         }
     }
 }
+
+/// A band that is switched on again must not play what it held when it was
+/// switched off.
+#[test]
+fn a_band_comes_back_without_its_old_sound() {
+    let on = unity(vec![band(Peak, 100.0, 12.0, 5.0)]);
+    let mut off = on.clone();
+    off.bands[0].enabled = false;
+    let mut processor = Processor::new(chain(&on));
+    processor.process(&mut tone(100.0, 4_810), 1);
+    let mut silence = vec![0.0; 9_600];
+    processor.set_chain(chain(&off)).unwrap();
+    processor.process(&mut silence, 1);
+    assert!(processor.is_flat() && processor.has_died_away());
+    let mut silence = vec![0.0; 9_600];
+    processor.set_chain(chain(&on)).unwrap();
+    processor.process(&mut silence, 1);
+    assert!(silence.iter().all(|&s| s == 0.0));
+}

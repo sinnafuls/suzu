@@ -5,6 +5,16 @@ use crate::biquad::{Biquad, State};
 
 pub const CROSSFADE_SECONDS: f64 = 0.010;
 
+/// Louder samples than this (+24 dB over full scale) are no music. Without a
+/// limit, one of them could ring in the filters for minutes.
+const MAX_INPUT: f64 = 16.0;
+
+/// Filter memory below this (-600 dB) is dropped, long before it gets so small
+/// that the processor slows down over it.
+const TINY: f64 = 1e-30;
+/// Memory below this (-200 dB) cannot be heard, once the sound has stopped.
+const INAUDIBLE: f64 = 1e-10;
+
 /// Front left and front right. Other channels only get the preamp.
 const EQ_CHANNELS: usize = 2;
 
@@ -45,6 +55,10 @@ impl Chain {
             sample_rate,
         })
     }
+
+    fn is_flat(&self) -> bool {
+        self.gain == 1.0 && self.filters.iter().all(Option::is_none)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -72,6 +86,12 @@ impl Voice {
             }
         }
         x
+    }
+
+    fn drop_below(&mut self, limit: f64) {
+        for state in self.states.iter_mut().flatten() {
+            state.drop_below(limit);
+        }
     }
 }
 
@@ -109,9 +129,34 @@ impl Processor {
     }
 
     fn start_fade(&mut self, chain: Chain) {
-        // Keeping each filter's memory means a small change barely rings.
-        let states = self.current.states;
+        // Keeping each filter's memory means a small change barely rings. A band
+        // that is or was off has none, only what it left when it last ran.
+        let mut states = self.current.states;
+        for channel in &mut states {
+            let filters = self.current.chain.filters.iter().zip(&chain.filters);
+            for (state, (old, new)) in channel.iter_mut().zip(filters) {
+                if old.is_none() || new.is_none() {
+                    *state = State::default();
+                }
+            }
+        }
         self.incoming = Some((Voice { chain, states }, 0));
+    }
+
+    /// Whether [`Self::process`] would change nothing, so it can be skipped.
+    pub fn is_flat(&self) -> bool {
+        self.incoming.is_none() && self.current.chain.is_flat()
+    }
+
+    /// Call this when the input is silent. Returns whether the filters have
+    /// gone silent too, so that the output is nothing but zeros.
+    pub fn has_died_away(&mut self) -> bool {
+        let quiet = |voice: &Voice| voice.states.iter().flatten().all(|s| s.is_below(INAUDIBLE));
+        if self.incoming.is_some() || !quiet(&self.current) {
+            return false;
+        }
+        self.current.drop_below(INAUDIBLE);
+        true
     }
 
     /// Processes interleaved frames in place. A trailing partial frame is left
@@ -149,6 +194,10 @@ impl Processor {
                 }
             }
         }
+        self.current.drop_below(TINY);
+        if let Some((incoming, _)) = &mut self.incoming {
+            incoming.drop_below(TINY);
+        }
     }
 }
 
@@ -156,7 +205,7 @@ impl Processor {
 #[inline]
 fn finite(sample: f32) -> f64 {
     if sample.is_finite() {
-        f64::from(sample)
+        f64::from(sample).clamp(-MAX_INPUT, MAX_INPUT)
     } else {
         0.0
     }

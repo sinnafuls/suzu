@@ -9,11 +9,11 @@ use eframe::egui::{
     Context, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2,
     RawInput, Rect, Shape, TouchPhase, Vec2, ViewportId, accesskit, pos2, vec2,
 };
-use suzu_core::{BandKind, Eq, Preamp};
+use suzu_core::{BandKind, DeviceEq, Eq, Preamp};
 
 use crate::app::{App, Page};
 use crate::dialogs::Dialog;
-use crate::live::{self, DeviceEq};
+use crate::live;
 use crate::model::{Model, Side};
 use crate::testing::{FakeAutoEq, TempDir, bands, device, preset, preset_text, store_in};
 
