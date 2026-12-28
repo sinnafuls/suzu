@@ -729,7 +729,7 @@ fn the_tray_icon_can_be_turned_off_and_on() {
 }
 
 const KE4: &str = "Kiwi Ears KE4, Jaytiss";
-const WANER: &str = "TANGZU Wan'er 2, Filk";
+const WANER: &str = "TANGZU Wan'er 2, Filk on 711";
 
 fn open_finder(window: &mut Window) {
     window.click("Find an EQ");
@@ -754,9 +754,11 @@ fn finding_previewing_and_adding_a_preset() {
     assert_eq!(window.eq(), &bands(1), "only a preview");
     assert_eq!(window.app.model.profiles.len(), 1);
 
-    window.click("Add profile");
+    assert_eq!(window.repaint, Duration::MAX, "nothing keeps drawing");
+    // A click on the one being heard adds it.
+    window.click(WANER);
     window.settle();
-    assert!(window.app.page == Page::Eq && !window.app.model.is_previewing());
+    assert!(window.app.dialog.is_none() && !window.app.model.is_previewing());
     let added = window.app.model.active().unwrap().clone();
     assert_eq!(
         (added.iem.as_str(), added.name.as_str()),
@@ -793,8 +795,7 @@ fn leaving_a_preview_restores_everything() {
         (model.profiles.clone(), model.state.clone(), live)
     };
     let before = state(&window);
-    let leave: [fn(&mut Window); 3] = [
-        |w| w.click("Cancel"),
+    let leave: [fn(&mut Window); 2] = [
         |w| w.key(Modifiers::NONE, Key::Escape),
         |w| w.click("Settings"),
     ];
@@ -806,7 +807,7 @@ fn leaving_a_preview_restores_everything() {
         assert_ne!(state(&window).2, before.2);
         leave(&mut window);
         window.settle();
-        assert!(!window.app.model.is_previewing() && window.app.page != Page::Find);
+        assert!(!window.app.model.is_previewing() && window.app.dialog.is_none());
         assert!(state(&window) == before);
         assert_eq!(window.eq(), &bands(4));
     }
@@ -814,41 +815,87 @@ fn leaving_a_preview_restores_everything() {
 
 #[test]
 fn the_finder_works_offline() {
+    const REFRESH: &str = "Refresh the list";
     let mut window = Window::with(bands(1));
     window.autoeq.offline.store(true, Relaxed);
     window.click("Find an EQ");
-    window.wait_for("Retry", |w| w.has("Retry"));
+    let offline = |w: &Window| w.texts.iter().any(|t| t.starts_with("You're offline"));
+    window.wait_for("the notice", offline);
     window.autoeq.offline.store(false, Relaxed);
-    window.click("Retry");
+    window.click(REFRESH);
     window.wait_for("the list", |w| w.has(KE4));
     window.click(KE4);
     window.wait_for("the preset", |w| w.app.finder.ready());
-    window.click("Cancel");
+    window.key(Modifiers::NONE, Key::Escape);
 
     window.autoeq.offline.store(true, Relaxed);
     open_finder(&mut window);
-    window.click("Refresh");
-    window.settle();
-    window.wait_for("the saved list", |w| w.has(KE4) && w.has("Refresh"));
+    window.click(REFRESH);
+    let saved = |w: &Window| w.texts.iter().any(|t| t == "Offline, using the saved list");
+    window.wait_for("the saved list", |w| w.has(KE4) && saved(w));
     window.click(KE4);
     window.wait_for("the saved preset", |w| w.app.finder.ready());
     // One that was never opened fails, and the preview goes with it.
     window.click(WANER);
-    window.settle();
-    std::thread::sleep(Duration::from_millis(300));
-    window.settle();
+    let failed = |w: &Window| w.texts.iter().any(|t| t.starts_with("Offline, and"));
+    window.wait_for("the reason", failed);
     assert!(!window.app.finder.ready());
     assert_eq!(window.app.model.shown(), &bands(1));
-    // Back online, clicking it again works.
+    // Enter fails too, and must not add it later by itself.
+    window.key(Modifiers::NONE, Key::Enter);
+    window.wait_for("the reason", failed);
+    // Back online, going there again works.
     window.autoeq.offline.store(false, Relaxed);
-    window.click(WANER);
+    window.key(Modifiers::NONE, Key::ArrowUp);
+    window.key(Modifiers::NONE, Key::ArrowDown);
     window.wait_for("the preset", |w| w.app.finder.ready());
+    assert_eq!(window.app.model.profiles.len(), 1);
 }
 
 #[test]
-fn the_window_shows_what_the_engine_does() {
+fn the_palette_works_from_the_keyboard() {
     let mut window = Window::with(bands(1));
+    window.app.model.create("Wan'er", "Mine", bands(2)).unwrap();
+    window.key(CTRL, Key::K);
+    window.wait_for("the list", |w| w.has(WANER));
     let shows = |window: &Window, text: &str| window.texts.iter().any(|t| t == text);
+    assert!(shows(&window, "Your IEMs") && !window.has(KE4));
+    assert!(!window.app.model.is_previewing(), "silent until asked");
+
+    window.write("ke4");
+    assert!(shows(&window, "IEMs") && window.has(KE4) && !window.has(WANER));
+    // Straight from typing, before it has loaded.
+    window.key(Modifiers::NONE, Key::Enter);
+    window.wait_for("the profile", |w| w.app.dialog.is_none());
+    let added = window.app.model.active().unwrap();
+    assert_eq!(added.iem, "Kiwi Ears KE4");
+    assert_eq!(window.played().bands, preset("kiwi-ears-ke4").bands);
+
+    // Round the ends, past the headings, and typing ends the preview.
+    window.key(CTRL, Key::K);
+    window.write("waner");
+    window.key(Modifiers::NONE, Key::ArrowDown);
+    window.wait_for("the preset", |w| w.app.finder.ready());
+    window.key(Modifiers::NONE, Key::ArrowDown);
+    window.key(Modifiers::NONE, Key::ArrowDown);
+    window.wait_for("the first again", |w| w.app.finder.ready());
+    window.write("zzz");
+    assert!(!window.app.model.is_previewing());
+    assert!(shows(&window, "No headphone matches"));
+    for key in [Key::ArrowDown, Key::ArrowUp, Key::Enter, Key::Escape] {
+        window.key(Modifiers::NONE, key);
+    }
+    assert!(window.app.dialog.is_none());
+    assert_eq!(window.app.model.profiles.len(), 3);
+}
+
+#[test]
+fn settings_show_what_the_engine_does() {
+    let mut window = Window::with(bands(1));
+    let shows = |window: &Window, start: &str| window.texts.iter().any(|t| t.starts_with(start));
+    assert!(!shows(&window, "Not installed"), "the footer has no status");
+    window.app.page = Page::Settings;
+    window.settle();
     assert!(shows(&window, "Not installed"));
 
     window.app.link = |_| Link::Connected;
@@ -863,14 +910,6 @@ fn the_window_shows_what_the_engine_does() {
     assert!(shows(&window, "Ready"), "it does not poll");
     window.app.engine_changed.store(true, Relaxed);
     window.settle();
-    assert!(shows(&window, "Running"));
-    assert!(window.repaint > Duration::from_secs(60), "it goes to sleep");
-
-    window.app.page = Page::Settings;
-    window.settle();
     assert!(shows(&window, "Running at 192 kHz, version 0.1.0"));
-    window.app.page = Page::Eq;
-    window.app.model.state.eq_on = false;
-    window.settle();
-    assert!(shows(&window, "EQ off") && !shows(&window, "Running"));
+    assert!(window.repaint > Duration::from_secs(60), "it goes to sleep");
 }

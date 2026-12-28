@@ -49,21 +49,7 @@ impl App {
         // Taken from the right, drawn from the left, so Tab goes left to right.
         let (close, maximize, minimize) = (take(40.0), take(40.0), take(40.0));
         let control = |r: Rect| Rect::from_center_size(r.center(), vec2(r.width() - 8.0, CONTROL));
-        if self.page == Page::Find {
-            let add = control(take(button_width(ui, "Add profile", false) + 8.0));
-            let cancel = control(take(button_width(ui, "Cancel", false) + 8.0));
-            let area = Rect::from_min_max(rect.min + vec2(16.0, 0.0), pos2(right, rect.bottom()));
-            let title = "Find an EQ";
-            text(ui, area, Align2::LEFT_CENTER, title, page_title(), TEXT);
-            if button_at(ui, cancel, Kind::Secondary, None, "Cancel").clicked() {
-                self.close_finder();
-            }
-            ui.add_enabled_ui(self.finder.ready(), |ui| {
-                if button_at(ui, add, Kind::Primary, None, "Add profile").clicked() {
-                    self.add_found();
-                }
-            });
-        } else if self.page == Page::Eq {
+        if self.page == Page::Eq {
             let save = control(take(button_width(ui, "Save", false) + 8.0));
             let import = control(take(button_width(ui, "Import", false) + 8.0));
             let sides = control(take(64.0));
@@ -211,23 +197,11 @@ impl App {
             Rect::from_min_size(min, vec2(width, CONTROL))
         };
 
-        // Status first, from the right: it must never be cut off.
-        let (label, color) = self.status_label();
-        let status_width = text_width(ui, label, body());
-        let status = slot(rect.right() - 16.0 - status_width, status_width + 1.0);
-        text(ui, status, Align2::LEFT_CENTER, label, body(), TEXT2);
-        if self.model.state.eq_on {
-            ui.interact(status, Self::id("status"), Sense::HOVER)
-                .on_hover_text(self.engine.details());
-        }
-        ui.painter()
-            .circle_filled(pos2(status.left() - 11.0, rect.center().y), 3.5, color);
-
-        // Then the preamp, and the device in what is left.
+        // The preamp, and the device in what is left.
         let rate = format!("{} kHz", self.model.sample_rate() / 1000.0);
         let rate_width = text_width(ui, &rate, body()) + 20.0;
         let fixed = rate_width + 52.0 + 76.0 + 50.0 + 24.0;
-        let free = status.left() - 24.0 - rect.left() - 8.0 - fixed;
+        let free = rect.right() - 16.0 - rect.left() - 8.0 - fixed;
         let name = self.device_label();
         let device_width = (text_width(ui, &name, body()) + 34.0).min(free.max(60.0));
         let device = slot(rect.left() + 8.0, device_width);
@@ -284,14 +258,6 @@ impl App {
             Icon::Warning.paint(ui.painter(), icon.center(), 14.0, WARN);
             ui.interact(icon, Self::id("clip"), Sense::hover())
                 .on_hover_text(format!("Can clip by up to {over:.1} dB"));
-        }
-    }
-
-    fn status_label(&self) -> (&'static str, eframe::egui::Color32) {
-        if self.model.state.eq_on {
-            self.engine.label()
-        } else {
-            ("EQ off", TEXT3)
         }
     }
 

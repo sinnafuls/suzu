@@ -22,5 +22,6 @@ toml.workspace = true
 tray-icon.workspace = true
 
 [features]
-# For testing only: SUZU_ZOOM stands in for a display scale.
+# For testing only: SUZU_ZOOM stands in for a display scale, and
+# SUZU_FIND opens the palette with that text in it.
 dev-tools = []

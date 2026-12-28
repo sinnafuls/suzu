@@ -1,4 +1,4 @@
-//! "Find an EQ": the AutoEq browser.
+//! "Find an EQ": a command palette over the AutoEq presets.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -6,20 +6,24 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
-    Align2, Context, Key, Modifiers, OpenUrl, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2,
-    vec2,
+    Align2, Color32, Context, Frame, Id, Key, Margin, Modal, Modifiers, OpenUrl, Rect, Role,
+    ScrollArea, Sense, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
-use suzu_autoeq::{Client, Error, Fetched, Index, Measurement, Query};
+use suzu_autoeq::{Client, Error, Fetched, Form, Index, Measurement, Query};
 use suzu_core::Eq;
 
 use crate::app::{App, Page};
+use crate::dialogs::Dialog;
 use crate::icons::Icon;
 use crate::store::Source;
 use crate::theme::*;
-use crate::widgets::{Kind, button_at, button_width, link_at, text, text_box, text_width};
+use crate::widgets::{focus_ring, text, text_box};
 
-const BAR: f32 = 44.0;
-const NOTE: f32 = 28.0;
+const WIDTH: f32 = 520.0;
+/// Headings are as tall as results, so that long lists stay cheap to draw.
+const ROW: f32 = 34.0;
+/// Suggestions of one kind while nothing is typed.
+const MOST: usize = 5;
 
 enum Event {
     Index(Result<Fetched, Error>),
@@ -39,10 +43,38 @@ enum Preset {
     Failed(String),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Row {
-    Model(usize),
-    Measurement(usize, usize),
+    Heading(&'static str),
+    /// A model and one of its measurements.
+    Found(usize, usize),
+    Action(Action),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Refresh,
+    AutoEqApp,
+    Crinacle,
+}
+
+impl Action {
+    const ALL: [Self; 3] = [Self::Refresh, Self::AutoEqApp, Self::Crinacle];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Refresh => "Refresh the list",
+            Self::AutoEqApp => "Make one for another target at autoeq.app",
+            Self::Crinacle => "Make one with Crinacle's graph tool",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Refresh => Icon::Refresh,
+            Self::AutoEqApp | Self::Crinacle => Icon::External,
+        }
+    }
 }
 
 /// Lives as long as the window, so the list is only read once.
@@ -54,12 +86,21 @@ pub struct Finder {
     /// Why the list is missing or may be old.
     problem: Option<Error>,
     rows: Vec<Row>,
+    /// The highlighted row. Never a heading, unless there is nothing else.
+    cursor: usize,
+    /// The user's own IEMs, suggested before anything is typed.
+    own: Vec<String>,
+    /// What is being previewed, always the highlighted row.
     chosen: Option<(Choice, Preset)>,
     /// A preset is being fetched. One at a time is enough.
     busy: bool,
     events: (Sender<Event>, Receiver<Event>),
-    focus: bool,
+    /// Add the chosen one as soon as it is there.
+    adding: bool,
+    /// Scroll to the highlighted row.
     reveal: bool,
+    /// How far the list is scrolled.
+    offset: f32,
 }
 
 impl Finder {
@@ -71,11 +112,14 @@ impl Finder {
             loading: false,
             problem: None,
             rows: Vec::new(),
+            cursor: 0,
+            own: Vec::new(),
             chosen: None,
             busy: false,
             events: channel(),
-            focus: false,
+            adding: false,
             reveal: false,
+            offset: 0.0,
         }
     }
 
@@ -110,19 +154,55 @@ impl Finder {
 
     fn search_again(&mut self) {
         self.rows.clear();
-        let Some(index) = &self.index else {
-            return;
-        };
-        for model in Query::new(&self.search).run(index) {
-            self.rows.push(Row::Model(model));
-            let count = index.models[model].measurements.len();
-            self.rows
-                .extend((0..count).map(|i| Row::Measurement(model, i)));
+        let typed = self.search.trim().to_lowercase();
+        if let Some(index) = &self.index {
+            let own = |iem: &String| Query::new(iem).run(index).first().copied();
+            let own: Vec<usize> = self.own.iter().filter_map(own).collect();
+            if typed.is_empty() && !own.is_empty() {
+                self.rows.push(Row::Heading("Your IEMs"));
+                let found = own.into_iter().flat_map(|model| measurements(index, model));
+                self.rows.extend(found.take(MOST).map(|(_, row)| row));
+            } else {
+                let most = if typed.is_empty() { MOST } else { usize::MAX };
+                let found = Query::new(&self.search).run(index);
+                let found = found.into_iter().flat_map(|m| measurements(index, m));
+                self.rows.extend(grouped(found, most));
+                if self.rows.is_empty() {
+                    self.rows.push(Row::Heading("No headphone matches"));
+                }
+            }
+        }
+        let actions = Action::ALL
+            .into_iter()
+            .filter(|action| action.name().to_lowercase().contains(&typed));
+        let actions: Vec<Row> = actions.map(Row::Action).collect();
+        if !actions.is_empty() {
+            self.rows.push(Row::Heading("Actions"));
+            self.rows.extend(actions);
+        }
+        // A newer list may have moved the one being previewed.
+        let at = self.rows.iter().position(|row| self.is_chosen(*row));
+        self.cursor = at.unwrap_or(0);
+        if at.is_none() {
+            self.step(1);
+        }
+        self.reveal = true;
+    }
+
+    /// Moves the highlight, past headings and round the ends.
+    fn step(&mut self, by: isize) {
+        let count = self.rows.len() as isize;
+        for i in 1..=count {
+            let at = (self.cursor as isize + by * i).rem_euclid(count) as usize;
+            if !matches!(self.rows[at], Row::Heading(_)) {
+                self.cursor = at;
+                return;
+            }
         }
     }
 
     fn choice(&self, row: Row) -> Option<Choice> {
-        let Row::Measurement(model, i) = row else {
+        let Row::Found(model, i) = row else {
             return None;
         };
         let model = self.index.as_ref()?.models.get(model)?;
@@ -133,55 +213,75 @@ impl Finder {
     }
 
     fn is_chosen(&self, row: Row) -> bool {
-        let (Some((chosen, _)), Row::Measurement(model, i), Some(index)) =
-            (&self.chosen, row, &self.index)
-        else {
-            return false;
-        };
-        index.models[model].measurements[i].path == chosen.measurement.path
+        let chosen = self.chosen.as_ref().map(|(choice, _)| choice);
+        chosen.is_some() && self.choice(row).as_ref() == chosen
     }
 
-    /// The measurement `step` places from the chosen one.
-    fn neighbour(&self, step: isize) -> Option<Row> {
-        let is_measurement = |row: &&Row| matches!(row, Row::Measurement(..));
-        let rows: Vec<&Row> = self.rows.iter().filter(is_measurement).collect();
-        let at = rows.iter().position(|row| self.is_chosen(**row));
-        let next = match at {
-            Some(at) => at.checked_add_signed(step)?,
-            None => 0,
-        };
-        rows.get(next).map(|row| **row)
-    }
-
+    #[cfg(test)]
     pub fn ready(&self) -> bool {
         matches!(self.chosen, Some((_, Preset::Ready { .. })))
     }
+
+    /// Whatever keeps the list from being there or being new.
+    fn notice(&self) -> Option<(String, Color32)> {
+        match (&self.index, &self.problem) {
+            _ if self.loading && self.index.is_none() => {
+                Some(("Loading the list\u{2026}".into(), TEXT3))
+            }
+            (Some(_), Some(Error::Offline)) => Some(("Offline, using the saved list".into(), WARN)),
+            (None, Some(Error::Offline)) => Some((
+                "You're offline. The list is saved once it has loaded.".into(),
+                WARN,
+            )),
+            (_, Some(error)) => Some((error.to_string(), WARN)),
+            (_, None) => None,
+        }
+    }
+}
+
+fn measurements(index: &Index, model: usize) -> impl Iterator<Item = (Form, Row)> {
+    let all = index.models[model].measurements.iter().enumerate();
+    all.map(move |(i, m)| (m.form, Row::Found(model, i)))
+}
+
+/// Under a heading for each kind, the one with the best match first.
+fn grouped(found: impl Iterator<Item = (Form, Row)>, most: usize) -> Vec<Row> {
+    let mut groups: Vec<(Form, Vec<Row>)> = Vec::new();
+    for (form, row) in found {
+        match groups.iter_mut().find(|(of, _)| *of == form) {
+            Some((_, rows)) if rows.len() >= most => {}
+            Some((_, rows)) => rows.push(row),
+            None => groups.push((form, vec![row])),
+        }
+    }
+    let heading = |form| match form {
+        Form::InEar => "IEMs",
+        Form::Earbud => "Earbuds",
+        Form::OverEar => "Headphones",
+        Form::Unknown => "Other",
+    };
+    groups
+        .into_iter()
+        .flat_map(|(form, rows)| std::iter::once(Row::Heading(heading(form))).chain(rows))
+        .collect()
 }
 
 impl App {
     pub fn open_finder(&mut self, ctx: &Context) {
-        if self.page == Page::Find {
-            return;
-        }
-        self.page = Page::Find;
+        self.page = Page::Eq;
         self.selected = None;
-        self.finder.focus = true;
+        self.dialog = Some(Dialog::Find);
+        self.finder.own = self.model.iems();
         self.finder.search.clear();
+        self.finder.cursor = 0;
         self.finder.search_again();
         self.finder.load(ctx, false);
-    }
-
-    /// Leaves the browser and puts the EQ back as it was.
-    pub fn close_finder(&mut self) {
-        self.leave_finder();
-        if self.page == Page::Find {
-            self.page = Page::Eq;
-        }
     }
 
     /// Ends the preview, if there is one.
     pub fn leave_finder(&mut self) {
         self.finder.chosen = None;
+        self.finder.adding = false;
         if self.model.is_previewing() {
             self.model.set_preview(None);
         }
@@ -205,6 +305,9 @@ impl App {
                 Event::Preset(choice, result) => {
                     self.finder.busy = false;
                     self.take_preset(&choice, result);
+                    if self.finder.adding {
+                        self.add_found();
+                    }
                     // The user may have moved on while this one loaded.
                     self.finder.fetch(ctx);
                 }
@@ -238,25 +341,53 @@ impl App {
             }
             Err(error) => Preset::Failed(error.to_string()),
         };
+        if matches!(preset, Preset::Failed(_)) {
+            self.finder.adding = false;
+        }
     }
 
-    fn choose(&mut self, ctx: &Context, row: Row) {
-        let Some(choice) = self.finder.choice(row) else {
-            return;
-        };
+    /// Previews the highlighted row, if it is a preset.
+    fn preview(&mut self, ctx: &Context) {
+        let row = self.finder.rows[self.finder.cursor];
         let failed = matches!(self.finder.chosen, Some((_, Preset::Failed(_))));
         if self.finder.is_chosen(row) && !failed {
             return;
         }
-        self.finder.chosen = Some((choice, Preset::Loading));
-        self.finder.fetch(ctx);
+        match self.finder.choice(row) {
+            Some(choice) => {
+                self.finder.adding = false;
+                self.finder.chosen = Some((choice, Preset::Loading));
+                self.finder.fetch(ctx);
+            }
+            None => self.leave_finder(),
+        }
     }
 
-    /// Makes an editable profile of the preset being previewed.
-    pub fn add_found(&mut self) {
-        let Some((choice, Preset::Ready { eq, .. })) = self.finder.chosen.take() else {
+    /// Enter, or a click on the row that is highlighted already.
+    fn accept_row(&mut self, ctx: &Context) {
+        match self.finder.rows.get(self.finder.cursor) {
+            Some(Row::Found(..)) => {
+                self.preview(ctx);
+                self.finder.adding = true;
+                self.add_found();
+            }
+            Some(Row::Action(Action::Refresh)) => self.finder.load(ctx, true),
+            Some(Row::Action(Action::AutoEqApp)) => {
+                ctx.open_url(OpenUrl::new_tab("https://autoeq.app"));
+            }
+            Some(Row::Action(Action::Crinacle)) => {
+                ctx.open_url(OpenUrl::new_tab("https://graph.hangout.audio/iem/"));
+            }
+            Some(Row::Heading(_)) | None => {}
+        }
+    }
+
+    /// Makes an editable profile of the preset being previewed, once it is there.
+    fn add_found(&mut self) {
+        let Some((choice, Preset::Ready { eq, .. })) = &self.finder.chosen else {
             return;
         };
+        let (choice, eq) = (choice.clone(), eq.clone());
         let measurement = choice.measurement;
         let taken: HashSet<&str> = self
             .model
@@ -277,300 +408,198 @@ impl App {
             added: today(),
             original: eq.clone(),
         };
-        self.close_finder();
+        self.leave_finder();
+        self.dialog = None;
         let result = self
             .model
             .create_from(&choice.model, &name, eq, Some(source));
         self.check("Couldn't add the profile", result);
     }
 
-    pub fn finder_keys(&mut self, ctx: &Context) {
-        let pressed = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-        if pressed(Key::Escape) {
-            self.close_finder();
-            return;
+    /// The palette. Looks and works like the one in Suigin.
+    pub fn finder_dialog(&mut self, ctx: &Context) {
+        let frame = Frame::new()
+            .fill(SURFACE)
+            .stroke(line(BORDER))
+            .corner_radius(PANEL_RADIUS)
+            .inner_margin(Margin::same(20));
+        let modal = Modal::new(Id::unique("find"))
+            .backdrop_color(Color32::from_black_alpha(153))
+            .frame(frame)
+            .show(ctx, |ui| {
+                let screen = ui.ctx().content_rect().size();
+                ui.set_width(WIDTH.min(screen.x - 64.0));
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                self.finder_search(ui);
+                self.finder_list(ui, (screen.y - 160.0).clamp(120.0, 420.0));
+            });
+        if modal.should_close() {
+            self.dialog = None;
         }
+    }
+
+    fn finder_search(&mut self, ui: &mut Ui) {
+        // Taken before the field, which would use them.
+        let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         let step = isize::from(pressed(Key::ArrowDown)) - isize::from(pressed(Key::ArrowUp));
-        if step != 0
-            && let Some(row) = self.finder.neighbour(step)
-        {
-            self.choose(ctx, row);
-            self.finder.reveal = true;
-        }
-        // From the search box only: on a button, Enter presses that.
-        let searching = ctx.memory(|m| m.has_focus(Self::id("search")));
-        if searching && self.finder.ready() && pressed(Key::Enter) {
-            self.add_found();
-        }
-    }
+        let enter = pressed(Key::Enter);
 
-    pub fn finder_panel(&mut self, ui: &mut Ui, area: Rect) {
-        let bar = Rect::from_min_size(area.min, vec2(area.width(), BAR));
-        let note = Rect::from_min_max(pos2(area.left(), area.bottom() - NOTE), area.max);
-        let list = Rect::from_min_max(bar.left_bottom(), note.right_top());
-        self.finder_bar(ui, bar);
-        crate::widgets::region(ui, list, "found", |ui| self.finder_list(ui, list));
-        finder_note(ui, note);
-    }
-
-    fn finder_bar(&mut self, ui: &mut Ui, bar: Rect) {
-        ui.painter().rect_filled(bar, 0, SURFACE);
-        ui.painter()
-            .hline(bar.x_range(), bar.bottom() - 0.5, line(ROW_LINE));
-        let finder = &mut self.finder;
-        let slot = |left: f32, width: f32| {
-            let min = pos2(left, bar.center().y - CONTROL / 2.0);
-            Rect::from_min_size(min, vec2(width, CONTROL))
-        };
-        let label = if finder.index.is_none() && finder.problem.is_some() {
-            "Retry"
-        } else {
-            "Refresh"
-        };
-        let refresh_width = button_width(ui, label, false);
-        let refresh = slot(bar.right() - 12.0 - refresh_width, refresh_width);
-        let search_width = (bar.width() * 0.45).clamp(200.0, 360.0);
-        let search = slot(bar.left() + 12.0, search_width);
-
+        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), CONTROL));
         let id = Self::id("search");
-        let response = text_box(ui, search, id, &mut finder.search, false);
+        let response = text_box(ui, rect, id, &mut self.finder.search, false);
         response.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Search"));
-        if std::mem::take(&mut finder.focus) {
+        // Typing always goes here, also after a click on a row.
+        if !response.has_focus() {
             response.request_focus();
         }
-        if finder.search.is_empty() {
-            let inner = search.shrink2(vec2(9.0, 0.0));
-            let hint = "Search headphones and IEMs";
+        if self.finder.search.is_empty() {
+            let inner = rect.shrink2(vec2(9.0, 0.0));
+            let hint = "Search IEMs, headphones and actions";
             text(ui, inner, Align2::LEFT_CENTER, hint, body(), TEXT3);
         }
         if response.changed() {
-            finder.search_again();
+            self.leave_finder();
+            self.finder.search_again();
         }
-
-        let (status, color) = finder.status();
-        let place = Rect::from_min_max(
-            pos2(search.right() + 12.0, bar.top()),
-            pos2(refresh.left() - 12.0, bar.bottom()),
-        );
-        text(ui, place, Align2::LEFT_CENTER, &status, small(), color);
-        ui.add_enabled_ui(!finder.loading, |ui| {
-            if button_at(ui, refresh, Kind::Secondary, None, label).clicked() {
-                finder.load(ui.ctx(), true);
+        if step != 0 && !self.finder.rows.is_empty() {
+            // The first press lets the highlighted one be heard.
+            let row = self.finder.rows[self.finder.cursor];
+            if self.finder.chosen.is_some() || !matches!(row, Row::Found(..)) {
+                self.finder.step(step);
             }
-        });
+            self.finder.reveal = true;
+            self.preview(ui.ctx());
+        }
+        if enter {
+            self.accept_row(ui.ctx());
+        }
+        if let Some((notice, color)) = self.finder.notice() {
+            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 28.0));
+            text(ui, rect, Align2::LEFT_BOTTOM, &notice, small(), color);
+        }
     }
 
-    fn finder_list(&mut self, ui: &mut Ui, area: Rect) {
-        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        let Some(index) = self.finder.index.clone() else {
-            let message = match &self.finder.problem {
-                Some(Error::Offline) => "You're offline. The list is saved once it has loaded.",
-                Some(_) => "The list couldn't be loaded.",
-                None => "Loading the list\u{2026}",
-            };
-            text(ui, area, Align2::CENTER_CENTER, message, body(), TEXT3);
-            return;
-        };
-        if self.finder.rows.is_empty() {
-            let message = format!(
-                "Nothing matches \u{201c}{}\u{201d}",
-                self.finder.search.trim()
-            );
-            text(ui, area, Align2::CENTER_CENTER, &message, body(), TEXT3);
-            return;
-        }
-        let mut scroll = ScrollArea::vertical().auto_shrink(false);
-        if std::mem::take(&mut self.finder.reveal)
-            && let Some(at) = self
-                .finder
-                .rows
-                .iter()
-                .position(|r| self.finder.is_chosen(*r))
-        {
-            // Keeps the chosen row in the middle.
-            let offset = (at as f32 + 0.5) * ROW - area.height() / 2.0;
-            scroll = scroll.vertical_scroll_offset(offset.max(0.0));
+    fn finder_list(&mut self, ui: &mut Ui, height: f32) {
+        let finder = &mut self.finder;
+        let mut scroll = ScrollArea::vertical()
+            .id_salt("found")
+            .auto_shrink(false)
+            .max_height(height)
+            .min_scrolled_height(height);
+        if std::mem::take(&mut finder.reveal) {
+            let mut top = finder.cursor as f32 * ROW;
+            let bottom = top + ROW;
+            // With its heading, if that is right above.
+            if finder.cursor > 0 && matches!(finder.rows[finder.cursor - 1], Row::Heading(_)) {
+                top -= ROW;
+            }
+            finder.offset = finder.offset.max(bottom - height).min(top).max(0.0);
+            scroll = scroll.vertical_scroll_offset(finder.offset);
         }
         let mut clicked = None;
-        let count = self.finder.rows.len();
-        scroll.show_rows(ui, ROW, count, |ui, range| {
+        let finder = &self.finder;
+        let output = scroll.show_rows(ui, ROW, finder.rows.len(), |ui, range| {
             for i in range {
-                let row = self.finder.rows[i];
-                let sense = match row {
-                    Row::Model(_) => Sense::HOVER,
-                    Row::Measurement(..) => Sense::click(),
-                };
-                let (_, rect) = ui.allocate_space(vec2(area.width(), ROW));
-                let response = ui.interact(rect, ui.scope_id().with(("row", i)), sense);
-                if self.finder_row(ui, rect, &index, row, &response) {
-                    clicked = Some(row);
+                let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
+                if finder.row(ui, rect, i) {
+                    clicked = Some(i);
                 }
             }
         });
-        if let Some(row) = clicked {
-            self.choose(ui.ctx(), row);
-        }
-    }
-
-    fn finder_row(
-        &self,
-        ui: &Ui,
-        rect: Rect,
-        index: &Index,
-        row: Row,
-        response: &eframe::egui::Response,
-    ) -> bool {
-        let inner = rect.shrink2(vec2(16.0, 0.0));
-        let (model, i) = match row {
-            Row::Model(model) => {
-                let name = &index.models[model].name;
-                text(ui, inner, Align2::LEFT_CENTER, name, medium(), TEXT);
-                return false;
-            }
-            Row::Measurement(model, i) => (&index.models[model], i),
-        };
-        let m = &model.measurements[i];
-        let chosen = self.finder.is_chosen(row);
-        response.widget_info(|| {
-            let name = format!("{}, {}", model.name, m.measurer);
-            WidgetInfo::selected(Role::Button, true, chosen, name)
-        });
-        if chosen || response.hovered() {
-            let fill = if chosen { SELECTED } else { HOVER };
-            ui.painter().rect_filled(rect, 0, fill);
-        }
-        let color = if chosen { TEXT } else { TEXT2 };
-        let column = |from: f32, to: f32| {
-            let x = |t: f32| inner.left() + 16.0 + (inner.width() - 16.0) * t;
-            Rect::from_min_max(pos2(x(from), rect.top()), pos2(x(to) - 8.0, rect.bottom()))
-        };
-        let rig = m.rig.as_deref().unwrap_or("");
-        text(
-            ui,
-            column(0.0, 0.34),
-            Align2::LEFT_CENTER,
-            &m.measurer,
-            body(),
-            color,
-        );
-        text(
-            ui,
-            column(0.34, 0.6),
-            Align2::LEFT_CENTER,
-            rig,
-            body(),
-            TEXT3,
-        );
-        text(
-            ui,
-            column(0.6, 0.74),
-            Align2::LEFT_CENTER,
-            m.form.name(),
-            body(),
-            TEXT3,
-        );
-        if chosen && let Some((_, preset)) = &self.finder.chosen {
-            let (state, color) = match preset {
-                Preset::Loading => ("Loading\u{2026}".to_owned(), TEXT3),
-                Preset::Ready { skipped: 0, .. } => ("Previewing".to_owned(), TEXT2),
-                Preset::Ready { skipped, .. } => (format!("{skipped} lines skipped"), WARN),
-                Preset::Failed(why) => (why.clone(), ERR),
-            };
-            // A reason needs more room than the columns beside it.
-            let from = if matches!(preset, Preset::Failed(_)) {
-                0.34
+        self.finder.offset = output.state.clamped_offset().y;
+        if let Some(i) = clicked {
+            let again = self.finder.is_chosen(self.finder.rows[i]);
+            self.finder.cursor = i;
+            if again || matches!(self.finder.rows[i], Row::Action(_)) {
+                self.accept_row(ui.ctx());
             } else {
-                0.74
-            };
-            if from < 0.5 {
-                ui.painter().rect_filled(column(0.34, 1.0), 0, SELECTED);
+                self.preview(ui.ctx());
             }
-            text(
-                ui,
-                column(from, 1.0),
-                Align2::RIGHT_CENTER,
-                &state,
-                small(),
-                color,
-            );
         }
-        crate::widgets::focus_ring(ui, response, rect.shrink(3.0), RADIUS);
-        response.clicked()
     }
 
+    /// The search box of the sidebar. Opens the palette.
     pub fn find_button(&mut self, ui: &mut Ui, rect: Rect) {
         let label = "Find an EQ";
-        if button_at(ui, rect, Kind::Secondary, Some(Icon::Search), label).clicked() {
+        let response = ui.interact(rect, Self::id("find"), Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+        let fill = if response.hovered() { SELECTED } else { BG };
+        ui.painter()
+            .rect(rect, RADIUS, fill, line(BORDER), StrokeKind::Inside);
+        focus_ring(ui, &response, rect, RADIUS);
+        let icon = pos2(rect.left() + 16.0, rect.center().y);
+        Icon::Search.paint(ui.painter(), icon, 16.0, TEXT3);
+        let inner = Rect::from_min_max(rect.min + vec2(32.0, 0.0), rect.max - vec2(8.0, 0.0));
+        text(ui, inner, Align2::LEFT_CENTER, label, body(), TEXT3);
+        text(ui, inner, Align2::RIGHT_CENTER, "Ctrl K", small(), TEXT3);
+        if response.clicked() {
             self.open_finder(ui.ctx());
         }
     }
 }
 
 impl Finder {
-    fn status(&self) -> (String, eframe::egui::Color32) {
-        if self.loading && self.index.is_some() {
-            return ("Checking for a newer list\u{2026}".into(), TEXT3);
-        }
-        match (&self.index, &self.problem) {
-            (Some(_), Some(Error::Offline)) => ("Offline, using the saved list".into(), WARN),
-            (_, Some(error)) => (error.to_string(), WARN),
-            (Some(_), None) => {
-                let models = self.rows.iter().filter(|r| matches!(r, Row::Model(_)));
-                match models.count() {
-                    1 => ("1 model".into(), TEXT3),
-                    n => (format!("{n} models"), TEXT3),
-                }
+    /// Draws one row. Returns whether it was clicked.
+    fn row(&self, ui: &Ui, rect: Rect, i: usize) -> bool {
+        let row = self.rows[i];
+        let on = i == self.cursor;
+        let (icon, name, note) = match row {
+            Row::Heading(words) => {
+                let low = rect.with_max_y(rect.bottom() - 4.0);
+                text(ui, low, Align2::LEFT_BOTTOM, words, small(), TEXT3);
+                return false;
             }
-            (None, None) => (String::new(), TEXT3),
+            Row::Found(..) => {
+                let Some(Choice { model, measurement }) = self.choice(row) else {
+                    return false;
+                };
+                let note = match measurement.rig {
+                    Some(rig) => format!("{} on {rig}", measurement.measurer),
+                    None => measurement.measurer,
+                };
+                (Icon::Headphones, model, note)
+            }
+            Row::Action(action) => (action.icon(), action.name().to_owned(), String::new()),
+        };
+        // Not a stop for the Tab key: the arrow keys come here.
+        let response = ui.interact(rect, ui.scope_id().with(("row", i)), Sense::CLICK);
+        response.widget_info(|| {
+            let label = if note.is_empty() {
+                name.clone()
+            } else {
+                format!("{name}, {note}")
+            };
+            WidgetInfo::selected(Role::Button, true, on, label)
+        });
+        if on || response.hovered() {
+            let fill = if on { SELECTED } else { HOVER };
+            ui.painter().rect_filled(rect, RADIUS, fill);
         }
-    }
-}
+        let center = rect.center().y;
+        icon.paint(ui.painter(), pos2(rect.left() + 18.0, center), 16.0, TEXT2);
 
-/// What these presets are, whose they are, and where to make others.
-fn finder_note(ui: &mut Ui, rect: Rect) {
-    ui.painter().rect_filled(rect, 0, SURFACE);
-    ui.painter()
-        .hline(rect.x_range(), rect.top() + 0.5, line(ROW_LINE));
-    let mut left = rect.left() + 16.0;
-    let mut place = |ui: &Ui, words: &str| {
-        let width = text_width(ui, words, small()).ceil();
-        let at = Rect::from_min_size(pos2(left, rect.top()), vec2(width + 1.0, rect.height()));
-        left += width;
-        at
-    };
-    let mut say = |ui: &mut Ui, words: &str, url: Option<&str>| {
-        let at = place(ui, words);
-        match url {
-            Some(url) => {
-                if link_at(ui, at, words).clicked() {
-                    ui.open_url(OpenUrl::new_tab(url));
-                }
-            }
-            None => {
-                text(ui, at, Align2::LEFT_CENTER, words, small(), TEXT3);
-            }
+        let (end, color, failed) = match &self.chosen {
+            Some((_, preset)) if on && self.is_chosen(row) => match preset {
+                Preset::Loading => ("Loading\u{2026}".to_owned(), TEXT3, false),
+                Preset::Ready { skipped: 0, .. } => ("Enter to add".to_owned(), TEXT3, false),
+                Preset::Ready { skipped, .. } => (
+                    format!("{skipped} lines skipped, Enter to add"),
+                    WARN,
+                    false,
+                ),
+                Preset::Failed(why) => (why.clone(), ERR, true),
+            },
+            _ => (String::new(), TEXT3, false),
+        };
+        let inner = Rect::from_min_max(rect.min + vec2(36.0, 0.0), rect.max - vec2(10.0, 0.0));
+        let end = text(ui, inner, Align2::RIGHT_CENTER, &end, small(), color);
+        let room = inner.with_max_x((end.left() - 10.0).max(inner.left()));
+        let drawn = text(ui, room, Align2::LEFT_CENTER, &name, medium(), TEXT);
+        let rest = room.with_min_x(drawn.right() + 10.0);
+        if rest.width() > 20.0 && !failed {
+            text(ui, rest, Align2::LEFT_CENTER, &note, body(), TEXT3);
         }
-    };
-    let wide = rect.width() > 660.0;
-    say(ui, "A starting point for AutoEq's default target.", None);
-    say(
-        ui,
-        if wide {
-            "  For another, make one at "
-        } else {
-            "  Others: "
-        },
-        None,
-    );
-    say(ui, "autoeq.app", Some("https://autoeq.app"));
-    say(ui, " or ", None);
-    say(
-        ui,
-        "Crinacle's graph tool",
-        Some("https://graph.hangout.audio/iem/"),
-    );
-    if wide {
-        say(ui, " and import it.", None);
+        response.clicked()
     }
 }
 

@@ -29,6 +29,8 @@ pub enum Dialog {
     New(Names),
     Edit(String, Names),
     Import(Import),
+    /// Its state is in `App::finder`, as downloads end in there.
+    Find,
 }
 
 impl Import {
@@ -78,6 +80,9 @@ enum Answer {
 
 impl App {
     pub fn dialogs(&mut self, ctx: &Context) {
+        if let Some(Dialog::Find) = self.dialog {
+            return self.finder_dialog(ctx);
+        }
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
@@ -99,6 +104,7 @@ impl App {
                         names_dialog(ui, "Edit profile", "Save", names, &iems)
                     }
                     Dialog::Import(import) => import_dialog(ui, import, &iems),
+                    Dialog::Find => Answer::Cancel,
                 }
             });
         let answer = if modal.should_close() {
@@ -125,6 +131,7 @@ impl App {
                 let result = self.model.rename(&id, &names.iem, &names.name);
                 self.check("Couldn't save the profile", result);
             }
+            Dialog::Find => {}
             Dialog::Import(Import { names, import }) => {
                 self.selected = None;
                 self.page = crate::app::Page::Eq;

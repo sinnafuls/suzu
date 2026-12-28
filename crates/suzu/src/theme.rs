@@ -18,7 +18,6 @@ pub const BORDER: Color32 = Color32::from_rgb(0x28, 0x28, 0x2b);
 pub const ROW_LINE: Color32 = Color32::from_rgb(0x19, 0x19, 0x1b);
 pub const HOVER: Color32 = Color32::from_rgb(0x0f, 0x0f, 0x0f);
 pub const SELECTED: Color32 = Color32::from_rgb(0x1d, 0x1d, 0x1d);
-pub const OK: Color32 = Color32::from_rgb(0x4c, 0xc3, 0x8a);
 pub const WARN: Color32 = Color32::from_rgb(0xf5, 0xb1, 0x4c);
 pub const ERR: Color32 = Color32::from_rgb(0xff, 0x8a, 0x7a);
 /// Not in the plan: the design's close button on hover.

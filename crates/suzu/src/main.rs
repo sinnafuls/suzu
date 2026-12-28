@@ -65,6 +65,11 @@ fn main() -> eframe::Result {
             app.link = suzu_setup::install::link;
             watch(&store, &cc.egui_ctx, &app);
             app.refresh();
+            #[cfg(feature = "dev-tools")]
+            if let Ok(search) = std::env::var("SUZU_FIND") {
+                app.open_finder(&cc.egui_ctx);
+                app.finder.search = search;
+            }
             app.start_tray = tray::start;
             if app.model.state.show_tray {
                 tray::start(&store);

@@ -1,12 +1,10 @@
-//! What the audio engine is doing, for the window and the tray to show.
+//! What the audio engine is doing, for Settings and the tray to show.
 
-use eframe::egui::Color32;
 use suzu_core::EngineStatus;
 use suzu_setup::install::Link;
 use suzu_setup::process;
 
 use crate::store::Store;
-use crate::theme::{ERR, OK, WARN};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Engine {
@@ -42,17 +40,6 @@ impl Engine {
         }
     }
 
-    pub fn label(&self) -> (&'static str, Color32) {
-        match self {
-            Self::Missing => ("Not installed", WARN),
-            Self::Protected => ("Needs repair", WARN),
-            Self::EffectsOff => ("Blocked by Windows", WARN),
-            Self::Ready => ("Ready", OK),
-            Self::Running(status) if status.error.is_some() => ("Can't read the EQ", ERR),
-            Self::Running(_) => ("Running", OK),
-        }
-    }
-
     pub fn details(&self) -> String {
         match self {
             Self::Missing => {
@@ -78,8 +65,13 @@ impl Engine {
 
     /// Why the EQ is not heard, if it is not.
     pub fn problem(&self) -> Option<&'static str> {
-        let (label, color) = self.label();
-        (color != OK).then_some(label)
+        match self {
+            Self::Missing => Some("Not installed"),
+            Self::Protected => Some("Needs repair"),
+            Self::EffectsOff => Some("Blocked by Windows"),
+            Self::Running(status) if status.error.is_some() => Some("Can't read the EQ"),
+            Self::Ready | Self::Running(_) => None,
+        }
     }
 }
 
@@ -140,6 +132,6 @@ mod tests {
         let store = crate::store();
         let output = store.read_state().and_then(|state| state.device);
         let engine = Engine::read(&store, output.as_deref(), suzu_setup::install::link);
-        println!("{output:?}: {:?}, {}", engine.label().0, engine.details());
+        println!("{output:?}: {:?}, {}", engine.problem(), engine.details());
     }
 }

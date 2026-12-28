@@ -10,8 +10,11 @@ pub enum Icon {
     ChevronDown,
     ChevronRight,
     Close,
+    External,
     Folder,
+    Headphones,
     Plus,
+    Refresh,
     Search,
     Settings,
     Warning,
@@ -24,6 +27,9 @@ impl Icon {
             Self::ChevronDown => "M4 6l4 4 4-4",
             Self::ChevronRight => "M6 4l4 4-4 4",
             Self::Close => "M4 4l8 8M12 4l-8 8",
+            Self::External => "M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5",
+            Self::Headphones => "M3 10V8a5 5 0 0 1 10 0v2M3 9.5h2v4H3zM11 9.5h2v4h-2z",
+            Self::Refresh => "M13 8a5 5 0 1 1-1.464-3.536L13 6M13 2.5V6H9.5",
             Self::Folder => "M2 4h4.5L8 5.5h6V13H2z",
             Self::Plus => "M8 3v10M3 8h10",
             Self::Search => "M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.3 10.3L13.5 13.5",
@@ -134,7 +140,7 @@ fn arc(points: &mut Vec<Pos2>, from: Pos2, to: Pos2, radius: f32, large: bool, s
     let height = (radius * radius - half.length_sq()).max(0.0).sqrt();
     let side = if large == sweep { -1.0 } else { 1.0 };
     let normal = vec2(-half.y, half.x).normalized();
-    let center = from + half - normal * height * side;
+    let center = from + half + normal * height * side;
     let start = (from - center).angle();
     let mut turn = (to - center).angle() - start;
     if sweep && turn <= 0.0 {
@@ -159,7 +165,10 @@ mod tests {
             Icon::ChevronDown,
             Icon::ChevronRight,
             Icon::Close,
+            Icon::External,
             Icon::Folder,
+            Icon::Headphones,
+            Icon::Refresh,
             Icon::Plus,
             Icon::Search,
             Icon::Settings,
@@ -188,5 +197,18 @@ mod tests {
                 .all(|p| (p.distance(pos2(8.0, 8.0)) - 2.0).abs() < 1e-3)
         );
         assert!(points.iter().any(|p| p.x > 9.9) && points.iter().any(|p| p.x < 6.1));
+    }
+
+    #[test]
+    fn large_arcs_go_the_long_way() {
+        // Most of a circle around (8, 8): the refresh icon.
+        let lines = parse("M13 8a5 5 0 1 1-1.464-3.536");
+        let points = &lines[0].0;
+        assert!(
+            points
+                .iter()
+                .all(|p| (p.distance(pos2(8.0, 8.0)) - 5.0).abs() < 0.01)
+        );
+        assert!(points.iter().any(|p| p.x < 3.1) && points.iter().any(|p| p.y > 12.9));
     }
 }

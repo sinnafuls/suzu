@@ -30,6 +30,7 @@ pub const FOOTER: f32 = 40.0;
 
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::S);
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::O);
+const FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::K);
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Z);
 const REDO: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::Z);
@@ -37,7 +38,6 @@ const REDO: KeyboardShortcut =
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Eq,
-    Find,
     Settings,
 }
 
@@ -177,7 +177,7 @@ impl App {
         self.toast(ui, main);
         self.window_edges(ui, full);
         self.dialogs(&ctx);
-        if self.page != Page::Find {
+        if !matches!(self.dialog, Some(Dialog::Find)) {
             // However it was left, no preview may stay behind.
             self.leave_finder();
         }
@@ -218,11 +218,7 @@ impl App {
         let from_graph = self.selected != before;
         ui.painter()
             .hline(plot.x_range(), plot.bottom() - 0.5, line(BORDER));
-        if self.page == Page::Find {
-            region(ui, body.union(head), "find", |ui| {
-                self.finder_panel(ui, body.union(head));
-            });
-        } else if self.model.active().is_none() {
+        if self.model.active().is_none() && !self.model.is_previewing() {
             region(ui, body.union(head), "flat", |ui| {
                 self.flat_message(ui, body.union(head))
             });
@@ -271,7 +267,6 @@ impl App {
         }
         if let Some(text) = pasted
             && self.dialog.is_none()
-            && self.page != Page::Find
             && !ctx.text_edit_focused()
         {
             // The dialog's text box takes the focus now, and must not get it too.
@@ -293,10 +288,6 @@ impl App {
         if self.dialog.is_some() {
             return;
         }
-        if self.page == Page::Find {
-            self.finder_keys(ctx);
-            return;
-        }
         let typing = ctx.text_edit_focused();
         let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
         if pressed(&SAVE) {
@@ -304,6 +295,10 @@ impl App {
         }
         if pressed(&OPEN) {
             self.open_file(ctx);
+        }
+        if pressed(&FIND) {
+            self.open_finder(ctx);
+            return;
         }
         if typing {
             return;
