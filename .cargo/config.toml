@@ -1,0 +1,3 @@
+# The audio service loads suzu_apo.dll, so it must not need a separate runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

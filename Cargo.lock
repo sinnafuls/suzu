@@ -2902,6 +2902,9 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "suzu-apo"
 version = "0.1.0"
+dependencies = [
+ "windows 0.101.0",
+]
 
 [[package]]
 name = "suzu-autoeq"
@@ -2933,6 +2936,7 @@ dependencies = [
 name = "suzu-setup"
 version = "0.1.0"
 dependencies = [
+ "suzu-apo",
  "windows 0.101.0",
 ]
 

@@ -9,4 +9,14 @@ publish.workspace = true
 
 [lib]
 name = "suzu_apo"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windows = { workspace = true, features = [
+    "Win32_Media_Audio_Apo",
+    "Win32_System_Com",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+
+[dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_LibraryLoader"] }

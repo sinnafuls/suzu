@@ -1,0 +1,480 @@
+//! Installing the engine and taking it out again.
+//!
+//! Each job is first worked out as a list of [`Step`]s. The dry run prints that
+//! list and the real run carries it out, so both are always the same.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::backup::{self, Before};
+use crate::registry::{Key, Value};
+
+pub const CLSID: &str = "{E84FD9D9-D2BB-4827-B46B-E60ADD7E5A2E}";
+const NAME: &str = "Suzu EQ";
+const CLASS: &str = r"SOFTWARE\Classes\CLSID\{E84FD9D9-D2BB-4827-B46B-E60ADD7E5A2E}";
+const EFFECT: &str =
+    r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{E84FD9D9-D2BB-4827-B46B-E60ADD7E5A2E}";
+const AUDIO: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Audio";
+const UNSIGNED: &str = "DisableProtectedAudioDG";
+const OUTPUTS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render";
+const EQUALIZER_APO: &str = r"SOFTWARE\EqualizerAPO";
+
+/// Followed by the number of one effect slot.
+const SLOTS: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},";
+const MODE_EFFECT: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6";
+/// The old pair, the mode effect, and the list of mode effects.
+const TAKEN_BY: [u32; 4] = [1, 2, 6, 14];
+const NO_EFFECT: &str = "{00000000-0000-0000-0000-000000000000}";
+const MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},6";
+const DEFAULT_MODE: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
+/// Windows sets this after an effect has failed to load ten times.
+const EFFECTS_OFF: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
+
+const DLL: &str = "suzu_apo.dll";
+const SETUP: &str = "suzu-setup.exe";
+const RECOVER: &str = "recover.ps1";
+pub const RECOVER_SCRIPT: &str = include_str!("../recover.ps1");
+
+/// One change to the PC.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    RestorePoint,
+    MakeFolder(PathBuf),
+    CopyFile {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    WriteFile {
+        to: PathBuf,
+        contents: Vec<u8>,
+    },
+    DeleteFile(PathBuf),
+    CreateKey(String),
+    DeleteKey(String),
+    SetValue {
+        key: String,
+        name: String,
+        to: Value,
+        was: Option<Value>,
+    },
+    DeleteValue {
+        key: String,
+        name: String,
+        was: Value,
+    },
+    RestartAudio,
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let named = |name: &str| {
+            if name.is_empty() {
+                "(default)".into()
+            } else {
+                name.to_owned()
+            }
+        };
+        match self {
+            Self::RestorePoint => write!(f, "create a restore point named \"Before Suzu engine\""),
+            Self::MakeFolder(path) => write!(f, "make the folder {}", path.display()),
+            Self::CopyFile { from, to } => {
+                write!(f, "copy {}\n      to {}", from.display(), to.display())
+            }
+            Self::WriteFile { to, contents } => {
+                write!(f, "write {} ({} bytes)", to.display(), contents.len())
+            }
+            Self::DeleteFile(path) => write!(f, "delete {}", path.display()),
+            Self::CreateKey(key) => write!(f, "create the key HKLM\\{key}"),
+            Self::DeleteKey(key) => write!(f, "delete the key HKLM\\{key}"),
+            Self::SetValue { key, name, to, was } => {
+                write!(
+                    f,
+                    "set in HKLM\\{key}\n      {} = {to}\n      now: ",
+                    named(name)
+                )?;
+                match was {
+                    Some(was) => write!(f, "{was}"),
+                    None => write!(f, "not present"),
+                }
+            }
+            Self::DeleteValue { key, name, was } => {
+                write!(
+                    f,
+                    "remove from HKLM\\{key}\n      {}\n      now: {was}",
+                    named(name)
+                )
+            }
+            Self::RestartAudio => write!(
+                f,
+                "restart Windows Audio and the services that depend on it"
+            ),
+        }
+    }
+}
+
+/// What a real run needs besides the registry and files.
+pub trait Machine {
+    fn create_restore_point(&mut self) -> io::Result<()>;
+    fn restart_audio(&mut self) -> io::Result<()>;
+}
+
+pub struct Installer<'a> {
+    pub hive: &'a Key,
+    /// `C:\Program Files\Suzu`.
+    pub folder: PathBuf,
+}
+
+fn stop<T>(why: impl Into<String>) -> io::Result<T> {
+    Err(io::Error::other(why.into()))
+}
+
+/// The part of an endpoint ID that names its key: `{guid}`.
+pub fn output_key(id: &str) -> io::Result<&str> {
+    let guid = id.rsplit('.').next().unwrap_or("");
+    let shape = guid.len() == 38
+        && guid.char_indices().all(|(i, c)| match i {
+            0 => c == '{',
+            37 => c == '}',
+            9 | 14 | 19 | 24 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    if shape {
+        Ok(guid)
+    } else {
+        stop(format!("{id} is not an output's ID"))
+    }
+}
+
+impl Installer<'_> {
+    fn backup_file(&self, name: &str) -> PathBuf {
+        self.folder.join("backup").join(format!("{name}.reg"))
+    }
+
+    fn read_backup(&self, name: &str) -> io::Result<Option<String>> {
+        match fs::read(self.backup_file(name)) {
+            Ok(bytes) => backup::decode(&bytes).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn effects_key(&self, guid: &str) -> String {
+        format!(r"{OUTPUTS}\{guid}\FxProperties")
+    }
+
+    fn is_ours(value: Option<&Value>) -> bool {
+        let strings = value.and_then(Value::strings).unwrap_or_default();
+        strings.iter().any(|text| text.eq_ignore_ascii_case(CLSID))
+    }
+
+    fn set(&self, key: &str, name: &str, to: Value) -> io::Result<Option<Step>> {
+        let was = self.hive.get(key, name)?;
+        Ok((was.as_ref() != Some(&to)).then(|| Step::SetValue {
+            key: key.into(),
+            name: name.into(),
+            to,
+            was,
+        }))
+    }
+
+    /// Files, backups and registration. No output uses the engine after this.
+    pub fn plan_install(&self, id: &str, dll: &Path, setup: &Path) -> io::Result<Vec<Step>> {
+        let guid = output_key(id)?;
+        self.check_output(guid)?;
+        let mut steps = vec![Step::RestorePoint];
+        for folder in [self.folder.clone(), self.folder.join("backup")] {
+            if !folder.is_dir() {
+                steps.push(Step::MakeFolder(folder));
+            }
+        }
+        // An older backup is from before Suzu, and so the one to keep.
+        for (name, key) in [
+            (guid, format!(r"{OUTPUTS}\{guid}")),
+            ("Audio", AUDIO.into()),
+        ] {
+            if self.read_backup(name)?.is_none() {
+                if Self::is_ours(
+                    self.hive
+                        .get(&self.effects_key(guid), MODE_EFFECT)?
+                        .as_ref(),
+                ) {
+                    return stop("Suzu is in use on this output, but its backup is missing");
+                }
+                let contents = backup::encode(&backup::export(self.hive, &key)?);
+                steps.push(Step::WriteFile {
+                    to: self.backup_file(name),
+                    contents,
+                });
+            }
+        }
+        for (from, name) in [(dll, DLL), (setup, SETUP)] {
+            if !from.is_file() {
+                return stop(format!("{} is missing", from.display()));
+            }
+            steps.push(Step::CopyFile {
+                from: from.into(),
+                to: self.folder.join(name),
+            });
+        }
+        steps.push(Step::WriteFile {
+            to: self.folder.join(RECOVER),
+            contents: RECOVER_SCRIPT.into(),
+        });
+
+        let server = format!(r"{CLASS}\InprocServer32");
+        let dll = self.folder.join(DLL);
+        let Some(dll) = dll.to_str() else {
+            return stop("the folder's name is not valid text");
+        };
+        let one = Value::dword(1);
+        let values = [
+            (CLASS, "", Value::string(NAME)),
+            (&server, "", Value::string(dll)),
+            (&server, "ThreadingModel", Value::string("Both")),
+            (EFFECT, "FriendlyName", Value::string(NAME)),
+            (EFFECT, "Copyright", Value::string("Suzu")),
+            (EFFECT, "MajorVersion", one.clone()),
+            (EFFECT, "MinorVersion", Value::dword(0)),
+            (EFFECT, "Flags", Value::dword(15)),
+            (EFFECT, "MinInputConnections", one.clone()),
+            (EFFECT, "MaxInputConnections", one.clone()),
+            (EFFECT, "MinOutputConnections", one.clone()),
+            (EFFECT, "MaxOutputConnections", one.clone()),
+            (EFFECT, "MaxInstances", Value::dword(u32::MAX)),
+            (EFFECT, "NumAPOInterfaces", one),
+            (
+                EFFECT,
+                "APOInterface0",
+                Value::string("{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}"),
+            ),
+        ];
+        let mut last = "";
+        for (key, name, value) in &values {
+            if *key != last && !self.hive.exists(key)? {
+                steps.push(Step::CreateKey((*key).into()));
+            }
+            last = key;
+            steps.extend(self.set(key, name, value.clone())?);
+        }
+        Ok(steps)
+    }
+
+    /// Makes one output use the engine. This is what can stop sound.
+    pub fn plan_connect(&self, id: &str) -> io::Result<Vec<Step>> {
+        let steps = self.preview_connect(id)?;
+        let guid = output_key(id)?;
+        if self.read_backup(guid)?.is_none() || self.read_backup("Audio")?.is_none() {
+            return stop("there is no backup of this output yet. Run install first");
+        }
+        let server = format!(r"{CLASS}\InprocServer32");
+        if !self.folder.join(DLL).is_file()
+            || !self.hive.exists(&server)?
+            || !self.hive.exists(EFFECT)?
+        {
+            return stop("the engine is not installed. Run install first");
+        }
+        Ok(steps)
+    }
+
+    /// What connecting would do once the engine is installed. For dry runs.
+    pub fn preview_connect(&self, id: &str) -> io::Result<Vec<Step>> {
+        let guid = output_key(id)?;
+        self.check_output(guid)?;
+        let mut steps = Vec::new();
+        steps.extend(self.set(AUDIO, UNSIGNED, Value::dword(1))?);
+        steps.extend(self.set(&self.effects_key(guid), MODE_EFFECT, Value::string(CLSID))?);
+        if !steps.is_empty() {
+            steps.push(Step::RestartAudio);
+        }
+        Ok(steps)
+    }
+
+    /// Refuses an output that is not in the state we know how to handle.
+    fn check_output(&self, guid: &str) -> io::Result<()> {
+        if self.hive.exists(EQUALIZER_APO)? {
+            return stop("Equalizer APO is installed. Two EQs must not run on one output");
+        }
+        let key = self.effects_key(guid);
+        if !self.hive.exists(&key)? {
+            return stop(format!("this output has no key HKLM\\{key}"));
+        }
+        for slot in TAKEN_BY {
+            let value = self.hive.get(&key, &format!("{SLOTS}{slot}"))?;
+            if slot == 6 && Self::is_ours(value.as_ref()) {
+                continue;
+            }
+            let effects = value.as_ref().and_then(Value::strings).unwrap_or_default();
+            if effects.iter().any(|effect| effect != NO_EFFECT) {
+                return stop(format!(
+                    "this output already has an effect in slot {slot}: {effects:?}"
+                ));
+            }
+        }
+        let modes = self.hive.get(&key, MODES)?;
+        let modes = modes.as_ref().and_then(Value::strings).unwrap_or_default();
+        if !modes
+            .iter()
+            .any(|mode| mode.eq_ignore_ascii_case(DEFAULT_MODE))
+        {
+            return stop("this output does not allow mode effects for normal sound");
+        }
+        for key in [key, format!(r"{OUTPUTS}\{guid}\Properties")] {
+            if self
+                .hive
+                .get(&key, EFFECTS_OFF)?
+                .and_then(|v| v.as_dword())
+                .is_some_and(|off| off != 0)
+            {
+                return stop(
+                    "audio enhancements are turned off for this output in Windows' settings",
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes the engine out of every output, and puts back what connecting changed.
+    pub fn plan_disconnect(&self) -> io::Result<Vec<Step>> {
+        let mut steps = Vec::new();
+        let outputs = self
+            .hive
+            .open(OUTPUTS)?
+            .map_or(Ok(Vec::new()), |key| key.keys())?;
+        for guid in outputs {
+            let key = self.effects_key(&guid);
+            let value = self.hive.get(&key, MODE_EFFECT)?;
+            if Self::is_ours(value.as_ref()) {
+                steps.extend(value.map(|was| Step::DeleteValue {
+                    key: key.clone(),
+                    name: MODE_EFFECT.into(),
+                    was,
+                }));
+            }
+            let Some(backup) = self.read_backup(&guid)? else {
+                continue;
+            };
+            for key in [key, format!(r"{OUTPUTS}\{guid}\Properties")] {
+                steps.extend(self.put_back(&backup, &key, EFFECTS_OFF)?);
+            }
+        }
+        // Equalizer APO needs it too, so then it stays.
+        if let Some(backup) = self.read_backup("Audio")?
+            && !self.hive.exists(EQUALIZER_APO)?
+        {
+            steps.extend(self.put_back(&backup, AUDIO, UNSIGNED)?);
+        }
+        if !steps.is_empty() {
+            steps.push(Step::RestartAudio);
+        }
+        Ok(steps)
+    }
+
+    /// The step that makes a number what it was in the backup, if it is not.
+    fn put_back(&self, backup: &str, key: &str, name: &str) -> io::Result<Option<Step>> {
+        let now = self.hive.get(key, name)?;
+        match (backup::lookup(backup, key, name)?, now) {
+            (Before::Missing, Some(was)) => Ok(Some(Step::DeleteValue {
+                key: key.into(),
+                name: name.into(),
+                was,
+            })),
+            (Before::Number(number), _) => self.set(key, name, Value::dword(number)),
+            (Before::Missing, None) | (Before::Other, _) => Ok(None),
+        }
+    }
+
+    /// Takes everything out. The backups stay, for [`Self::compare`].
+    pub fn plan_uninstall(&self) -> io::Result<Vec<Step>> {
+        let mut steps = self.plan_disconnect()?;
+        for key in [EFFECT, CLASS] {
+            if self.hive.exists(key)? {
+                steps.push(Step::DeleteKey(key.into()));
+            }
+        }
+        for name in [DLL, RECOVER, SETUP] {
+            let path = self.folder.join(name);
+            if path.exists() {
+                steps.push(Step::DeleteFile(path));
+            }
+        }
+        Ok(steps)
+    }
+
+    /// Every difference between now and the backups.
+    pub fn compare(&self) -> io::Result<Vec<String>> {
+        let folder = self.folder.join("backup");
+        let mut differences = Vec::new();
+        let mut count = 0;
+        for entry in fs::read_dir(&folder)? {
+            let path = entry?.path();
+            let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let key = match name {
+                "Audio" => AUDIO.to_owned(),
+                guid => format!(r"{OUTPUTS}\{}", output_key(guid)?),
+            };
+            let before = backup::decode(&fs::read(&path)?)?;
+            differences.extend(backup::compare(&before, &backup::export(self.hive, &key)?)?);
+            count += 1;
+        }
+        if count == 0 {
+            return stop("there is no backup to compare with");
+        }
+        for key in [CLASS, EFFECT] {
+            if self.hive.exists(key)? {
+                differences.push(format!("new: {key}"));
+            }
+        }
+        Ok(differences)
+    }
+
+    /// Carries out the steps in order, and stops at the first that fails.
+    pub fn run(&self, steps: &[Step], machine: &mut impl Machine) -> io::Result<()> {
+        for step in steps {
+            println!("  - {step}");
+            self.run_step(step, machine).map_err(|error| {
+                io::Error::new(error.kind(), format!("could not {step}\n{error}"))
+            })?;
+        }
+        Ok(())
+    }
+
+    fn run_step(&self, step: &Step, machine: &mut impl Machine) -> io::Result<()> {
+        match step {
+            Step::RestorePoint => machine.create_restore_point(),
+            Step::RestartAudio => machine.restart_audio(),
+            Step::MakeFolder(path) => fs::create_dir(path),
+            Step::CopyFile { from, to } => fs::copy(from, to).map(|_| ()),
+            Step::WriteFile { to, contents } => fs::write(to, contents),
+            Step::DeleteFile(path) => delete_file(path),
+            Step::CreateKey(key) => self.hive.create(key),
+            Step::DeleteKey(key) => self.hive.delete_key(key),
+            Step::SetValue { key, name, to, .. } => {
+                self.hive.set(key, name, to)?;
+                if self.hive.get(key, name)?.as_ref() == Some(to) {
+                    Ok(())
+                } else {
+                    stop("the value did not stay")
+                }
+            }
+            Step::DeleteValue { key, name, .. } => self.hive.delete_value(key, name),
+        }
+    }
+}
+
+/// The audio service lets go of the DLL a moment after it restarts.
+fn delete_file(path: &Path) -> io::Result<()> {
+    for _ in 0..20 {
+        match fs::remove_file(path) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            result => return result,
+        }
+    }
+    fs::remove_file(path)
+}

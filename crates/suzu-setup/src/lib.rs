@@ -1,7 +1,11 @@
-//! What Suzu asks of Windows. Nothing here changes the system: outputs are only
-//! listed, and `process` ties Suzu's own processes together.
+//! What Suzu asks of Windows. Only `install` can change the system, and only
+//! `suzu-setup` calls it.
 
+pub mod backup;
+pub mod install;
 pub mod process;
+pub mod registry;
+pub mod system;
 
 use windows::Win32::Devices::FunctionDiscovery::{
     PKEY_Device_FriendlyName, PKEY_DeviceInterface_FriendlyName,
