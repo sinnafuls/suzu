@@ -4,6 +4,7 @@
 
 mod app;
 mod dialogs;
+mod engine;
 mod find;
 mod graph;
 mod icons;
@@ -61,6 +62,7 @@ fn main() -> eframe::Result {
             }
             theme::apply(&cc.egui_ctx);
             let mut app = app::App::new(store.clone(), suzu_autoeq::Client::new(cache()));
+            app.link = suzu_setup::install::link;
             watch(&store, &cc.egui_ctx, &app);
             app.refresh();
             app.start_tray = tray::start;
@@ -105,15 +107,21 @@ fn cache() -> PathBuf {
     folder.join("Suzu").join("autoeq")
 }
 
-/// Draws once more when the tray has changed something.
+/// Draws once more when the tray or the engine has changed something.
 fn watch(store: &store::Store, ctx: &egui::Context, app: &app::App) {
-    let (changed, ctx) = (app.changed_outside.clone(), ctx.clone());
-    let _ = std::fs::create_dir_all(store.root());
-    // Without it only live updates from the tray are missing.
-    let _ = suzu_setup::process::watch(store.root(), move || {
-        changed.store(true, Ordering::Relaxed);
-        ctx.request_repaint();
-    });
+    let engine = store.live_dir();
+    for (folder, changed) in [
+        (store.root(), &app.changed_outside),
+        (engine.as_path(), &app.engine_changed),
+    ] {
+        let (changed, ctx) = (changed.clone(), ctx.clone());
+        let _ = std::fs::create_dir_all(folder);
+        // Without it only live updates are missing.
+        let _ = suzu_setup::process::watch(folder, move || {
+            changed.store(true, Ordering::Relaxed);
+            ctx.request_repaint();
+        });
+    }
 }
 
 struct Window(app::App);

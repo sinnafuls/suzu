@@ -7,7 +7,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use suzu_core::{Band, BandFile, DeviceEq, Eq, FILE_LIMIT, Preamp};
+use suzu_core::{Band, BandFile, DeviceEq, EngineStatus, Eq, FILE_LIMIT, Preamp};
+use suzu_setup::install::output_key;
 use suzu_setup::process::Lock;
 
 use crate::live;
@@ -153,6 +154,18 @@ impl Store {
 
     pub fn write_live(&self, eqs: &[DeviceEq]) -> io::Result<()> {
         live::write(&self.live, eqs)
+    }
+
+    /// Where the app and the engine leave files for each other.
+    pub fn live_dir(&self) -> PathBuf {
+        self.live.parent().map_or_else(PathBuf::new, Path::to_owned)
+    }
+
+    /// What the engine last said about an output. `None` when it never ran.
+    pub fn read_status(&self, output: &str) -> Option<EngineStatus> {
+        let guid = output_key(output).ok()?.to_ascii_lowercase();
+        let path = self.live_dir().join(format!("status-{guid}.toml"));
+        toml::from_str(&read_limited(&path).ok()?).ok()
     }
 
     pub fn profiles_dir(&self) -> PathBuf {

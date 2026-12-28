@@ -5,15 +5,16 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, WAIT_ABANDONED,
-    WAIT_OBJECT_0, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_INVALID_PARAMETER, GetLastError, HANDLE, HWND, LPARAM,
+    WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindFirstChangeNotificationW,
     FindNextChangeNotification,
 };
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentThreadId, INFINITE, ReleaseMutex, WaitForSingleObject,
+    CreateMutexW, GetCurrentThreadId, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    ReleaseMutex, WaitForSingleObject,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -120,6 +121,19 @@ unsafe fn bring_forward(window: HWND) {
             let _ = ShowWindow(window, SW_RESTORE);
         }
         let _ = SetForegroundWindow(window);
+    }
+}
+
+/// Whether a process with this ID runs now, also one of another account.
+pub fn exists(process: u32) -> bool {
+    // SAFETY: the call takes no pointer. A handle it gives is closed by `Handle`.
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) } {
+        Ok(handle) => {
+            drop(Handle(handle));
+            true
+        }
+        // Only an ID that is not in use is "invalid". Others are off limits.
+        Err(error) => error.code() != ERROR_INVALID_PARAMETER.to_hresult(),
     }
 }
 

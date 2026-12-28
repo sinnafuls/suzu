@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use suzu_core::{Band, BandKind, Eq, import};
+use suzu_core::{Band, BandKind, EngineStatus, Eq, import};
 use suzu_setup::OutputDevice;
 
 use crate::model::Model;
@@ -73,6 +73,29 @@ pub fn device(id: &str, is_default: bool) -> OutputDevice {
 
 pub fn store_in(dir: &TempDir) -> Store {
     Store::new(dir.path().join("Suzu"), dir.path().join("live/active.toml"))
+}
+
+/// An ID like Windows' own.
+pub const DAC: &str = "{0.0.0.00000000}.{40566b93-91e8-4eed-a9a0-80bbd1e9528a}";
+
+/// What the engine says while it plays on [`DAC`], as far as this process is it.
+pub fn status() -> EngineStatus {
+    EngineStatus {
+        version: "0.1.0".into(),
+        running: true,
+        process: std::process::id(),
+        sample_rate: 192_000.0,
+        channels: 2,
+        loaded: 1,
+        error: None,
+    }
+}
+
+pub fn write_status(dir: &TempDir, status: &EngineStatus) {
+    let folder = dir.path().join("live");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(format!("status-{}.toml", &DAC[17..]));
+    std::fs::write(path, toml::to_string(status).unwrap()).unwrap();
 }
 
 /// A model with one output, "dac".

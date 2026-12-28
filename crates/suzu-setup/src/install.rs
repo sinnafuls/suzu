@@ -151,6 +151,62 @@ pub fn output_key(id: &str) -> io::Result<&str> {
     }
 }
 
+/// Whether Windows lets the engine work on an output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// The output does not use the engine, or the engine is not installed.
+    Missing,
+    /// Windows only loads signed effects, and the engine is not signed.
+    Protected,
+    /// Audio enhancements are turned off for the output.
+    EffectsOff,
+    Connected,
+}
+
+/// Looks at this PC's settings for an output, without changing anything. What
+/// cannot be read counts as missing.
+pub fn link(id: &str) -> Link {
+    link_in(&Key::local_machine(), id).unwrap_or(Link::Missing)
+}
+
+pub fn link_in(hive: &Key, id: &str) -> io::Result<Link> {
+    let guid = output_key(id)?;
+    let effects = effects_key(guid);
+    if !is_ours(hive.get(&effects, MODE_EFFECT)?.as_ref())
+        || !hive.exists(&format!(r"{CLASS}\InprocServer32"))?
+        || !hive.exists(EFFECT)?
+    {
+        return Ok(Link::Missing);
+    }
+    let number = |value: Option<Value>| value.and_then(|v| v.as_dword()).unwrap_or(0);
+    if number(hive.get(AUDIO, UNSIGNED)?) != 1 {
+        return Ok(Link::Protected);
+    }
+    if effects_off(hive, guid)? {
+        return Ok(Link::EffectsOff);
+    }
+    Ok(Link::Connected)
+}
+
+fn effects_key(guid: &str) -> String {
+    format!(r"{OUTPUTS}\{guid}\FxProperties")
+}
+
+fn is_ours(value: Option<&Value>) -> bool {
+    let strings = value.and_then(Value::strings).unwrap_or_default();
+    strings.iter().any(|text| text.eq_ignore_ascii_case(CLSID))
+}
+
+fn effects_off(hive: &Key, guid: &str) -> io::Result<bool> {
+    for key in [effects_key(guid), format!(r"{OUTPUTS}\{guid}\Properties")] {
+        let off = hive.get(&key, EFFECTS_OFF)?.and_then(|v| v.as_dword());
+        if off.is_some_and(|off| off != 0) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Installer<'_> {
     fn backup_file(&self, name: &str) -> PathBuf {
         self.folder.join("backup").join(format!("{name}.reg"))
@@ -162,15 +218,6 @@ impl Installer<'_> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
-    }
-
-    fn effects_key(&self, guid: &str) -> String {
-        format!(r"{OUTPUTS}\{guid}\FxProperties")
-    }
-
-    fn is_ours(value: Option<&Value>) -> bool {
-        let strings = value.and_then(Value::strings).unwrap_or_default();
-        strings.iter().any(|text| text.eq_ignore_ascii_case(CLSID))
     }
 
     fn set(&self, key: &str, name: &str, to: Value) -> io::Result<Option<Step>> {
@@ -199,11 +246,7 @@ impl Installer<'_> {
             ("Audio", AUDIO.into()),
         ] {
             if self.read_backup(name)?.is_none() {
-                if Self::is_ours(
-                    self.hive
-                        .get(&self.effects_key(guid), MODE_EFFECT)?
-                        .as_ref(),
-                ) {
+                if is_ours(self.hive.get(&effects_key(guid), MODE_EFFECT)?.as_ref()) {
                     return stop("Suzu is in use on this output, but its backup is missing");
                 }
                 let contents = backup::encode(&backup::export(self.hive, &key)?);
@@ -288,7 +331,7 @@ impl Installer<'_> {
         self.check_output(guid)?;
         let mut steps = Vec::new();
         steps.extend(self.set(AUDIO, UNSIGNED, Value::dword(1))?);
-        steps.extend(self.set(&self.effects_key(guid), MODE_EFFECT, Value::string(CLSID))?);
+        steps.extend(self.set(&effects_key(guid), MODE_EFFECT, Value::string(CLSID))?);
         if !steps.is_empty() {
             steps.push(Step::RestartAudio);
         }
@@ -300,13 +343,13 @@ impl Installer<'_> {
         if self.hive.exists(EQUALIZER_APO)? {
             return stop("Equalizer APO is installed. Two EQs must not run on one output");
         }
-        let key = self.effects_key(guid);
+        let key = effects_key(guid);
         if !self.hive.exists(&key)? {
             return stop(format!("this output has no key HKLM\\{key}"));
         }
         for slot in TAKEN_BY {
             let value = self.hive.get(&key, &format!("{SLOTS}{slot}"))?;
-            if slot == 6 && Self::is_ours(value.as_ref()) {
+            if slot == 6 && is_ours(value.as_ref()) {
                 continue;
             }
             let effects = value.as_ref().and_then(Value::strings).unwrap_or_default();
@@ -324,17 +367,8 @@ impl Installer<'_> {
         {
             return stop("this output does not allow mode effects for normal sound");
         }
-        for key in [key, format!(r"{OUTPUTS}\{guid}\Properties")] {
-            if self
-                .hive
-                .get(&key, EFFECTS_OFF)?
-                .and_then(|v| v.as_dword())
-                .is_some_and(|off| off != 0)
-            {
-                return stop(
-                    "audio enhancements are turned off for this output in Windows' settings",
-                );
-            }
+        if effects_off(self.hive, guid)? {
+            return stop("audio enhancements are turned off for this output in Windows' settings");
         }
         Ok(())
     }
@@ -347,9 +381,9 @@ impl Installer<'_> {
             .open(OUTPUTS)?
             .map_or(Ok(Vec::new()), |key| key.keys())?;
         for guid in outputs {
-            let key = self.effects_key(&guid);
+            let key = effects_key(&guid);
             let value = self.hive.get(&key, MODE_EFFECT)?;
-            if Self::is_ours(value.as_ref()) {
+            if is_ours(value.as_ref()) {
                 steps.extend(value.map(|was| Step::DeleteValue {
                     key: key.clone(),
                     name: MODE_EFFECT.into(),

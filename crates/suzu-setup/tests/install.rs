@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use suzu_setup::backup;
-use suzu_setup::install::{CLSID, Installer, Machine, RECOVER_SCRIPT, Step};
+use suzu_setup::install::{CLSID, Installer, Link, Machine, RECOVER_SCRIPT, Step, link_in};
 use suzu_setup::registry::{Key, Value};
 
 const DAC: &str = "{40566b93-91e8-4eed-a9a0-80bbd1e9528a}";
@@ -527,4 +527,27 @@ fn exporting_real_keys() {
         Vec::<String>::new()
     );
     assert!(text.lines().count() > 3 || !Path::new(r"C:\Windows\System32\audiodg.exe").exists());
+}
+
+#[test]
+fn the_link_shows_what_keeps_the_engine_out() {
+    let pc = Pc::new();
+    let link = || link_in(pc.hive(), DAC_ID).unwrap();
+    assert_eq!(link(), Link::Missing);
+    pc.install_and_connect();
+    assert_eq!(link(), Link::Connected);
+    let other = format!("{{0.0.0.00000000}}.{OTHER}");
+    assert_eq!(link_in(pc.hive(), &other).unwrap(), Link::Missing);
+
+    let properties = format!(r"{OUTPUTS}\{DAC}\Properties");
+    for key in [effects(DAC), properties] {
+        pc.hive().set(&key, EFFECTS_OFF, &Value::dword(1)).unwrap();
+        assert_eq!(link(), Link::EffectsOff);
+        pc.hive().set(&key, EFFECTS_OFF, &Value::dword(0)).unwrap();
+        assert_eq!(link(), Link::Connected);
+    }
+    pc.hive().delete_value(AUDIO, UNSIGNED).unwrap();
+    assert_eq!(link(), Link::Protected);
+    pc.hive().delete_value(&effects(DAC), MODE_EFFECT).unwrap();
+    assert_eq!(link(), Link::Missing, "as after a driver update");
 }

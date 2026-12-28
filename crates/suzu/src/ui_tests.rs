@@ -15,7 +15,10 @@ use crate::app::{App, Page};
 use crate::dialogs::Dialog;
 use crate::live;
 use crate::model::{Model, Side};
-use crate::testing::{FakeAutoEq, TempDir, bands, device, preset, preset_text, store_in};
+use crate::testing::{
+    DAC, FakeAutoEq, TempDir, bands, device, preset, preset_text, status, store_in, write_status,
+};
+use suzu_setup::install::Link;
 
 struct Window {
     app: App,
@@ -25,6 +28,8 @@ struct Window {
     controls: HashMap<String, Rect>,
     /// How long until the window wants to draw again.
     repaint: Duration,
+    /// Every text that was drawn.
+    texts: Vec<String>,
     modifiers: Modifiers,
     sent_modifiers: Modifiers,
     mouse: Pos2,
@@ -50,6 +55,7 @@ impl Window {
             time: 0.0,
             controls: HashMap::new(),
             repaint: Duration::ZERO,
+            texts: Vec::new(),
             modifiers: Modifiers::NONE,
             sent_modifiers: Modifiers::NONE,
             mouse: Pos2::ZERO,
@@ -96,10 +102,12 @@ impl Window {
         let mut output = self.ctx.run_ui(input, |ui| app.show(ui));
         // There is no screen to put them on.
         output.textures_delta.clear();
+        self.texts.clear();
         for clipped in &output.shapes {
             if let Shape::Text(text) = &clipped.shape {
                 let text = text.galley.text();
                 assert!(!text.contains(" use of "), "egui warns: {text}");
+                self.texts.push(text.to_owned());
             }
         }
         self.repaint = output.viewport_output[&ViewportId::ROOT].repaint_delay;
@@ -835,4 +843,34 @@ fn the_finder_works_offline() {
     window.autoeq.offline.store(false, Relaxed);
     window.click(WANER);
     window.wait_for("the preset", |w| w.app.finder.ready());
+}
+
+#[test]
+fn the_window_shows_what_the_engine_does() {
+    let mut window = Window::with(bands(1));
+    let shows = |window: &Window, text: &str| window.texts.iter().any(|t| t == text);
+    assert!(shows(&window, "Not installed"));
+
+    window.app.link = |_| Link::Connected;
+    window.app.model.set_devices(vec![device(DAC, true)]);
+    window.app.model.select_device(DAC);
+    window.settle();
+    assert!(shows(&window, "Ready"));
+
+    // As when the watcher sees the engine write.
+    write_status(&window.dir, &status());
+    window.settle();
+    assert!(shows(&window, "Ready"), "it does not poll");
+    window.app.engine_changed.store(true, Relaxed);
+    window.settle();
+    assert!(shows(&window, "Running"));
+    assert!(window.repaint > Duration::from_secs(60), "it goes to sleep");
+
+    window.app.page = Page::Settings;
+    window.settle();
+    assert!(shows(&window, "Running at 192 kHz, version 0.1.0"));
+    window.app.page = Page::Eq;
+    window.app.model.state.eq_on = false;
+    window.settle();
+    assert!(shows(&window, "EQ off") && !shows(&window, "Running"));
 }

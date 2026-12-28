@@ -20,10 +20,6 @@ use crate::widgets::{
 /// Unlike `Sense::click_and_drag()`, not a stop for the Tab key.
 pub const MOUSE_ONLY: Sense = Sense::CLICK.union(Sense::DRAG);
 
-/// Until Suzu has its own audio engine.
-pub const NO_ENGINE: &str =
-    "Suzu's audio engine comes in a later version. Changes are saved, but not heard yet.";
-
 fn is_maximized(ui: &Ui) -> bool {
     ui.input(|i| i.viewport().maximized.unwrap_or(false))
 }
@@ -222,7 +218,7 @@ impl App {
         text(ui, status, Align2::LEFT_CENTER, label, body(), TEXT2);
         if self.model.state.eq_on {
             ui.interact(status, Self::id("status"), Sense::HOVER)
-                .on_hover_text(NO_ENGINE);
+                .on_hover_text(self.engine.details());
         }
         ui.painter()
             .circle_filled(pos2(status.left() - 11.0, rect.center().y), 3.5, color);
@@ -293,7 +289,7 @@ impl App {
 
     fn status_label(&self) -> (&'static str, eframe::egui::Color32) {
         if self.model.state.eq_on {
-            ("No engine yet", WARN)
+            self.engine.label()
         } else {
             ("EQ off", TEXT3)
         }

@@ -6,7 +6,6 @@ use crate::app::App;
 use crate::icons::Icon;
 use crate::theme::*;
 use crate::widgets::{Kind, button_at, button_width, switch_at, text};
-use crate::window::NO_ENGINE;
 
 const LICENCES: &str = "Suzu: MIT or Apache-2.0. AutoEq presets: MIT. Hanken Grotesk: SIL OFL 1.1.";
 
@@ -117,7 +116,7 @@ impl App {
             "EQ",
         );
 
-        section.row(ui, "Audio engine", NO_ENGINE, 0.0);
+        section.row(ui, "Audio engine", &self.engine.details(), 0.0);
         section.row(
             ui,
             "Exclusive mode",

@@ -8,8 +8,10 @@ use std::time::Duration;
 
 use eframe::egui::{Context, Event, Id, Key, KeyboardShortcut, Modifiers, Rect, Ui, pos2, vec2};
 use suzu_core::export;
+use suzu_setup::install::Link;
 
 use crate::dialogs::{Dialog, Import};
+use crate::engine::Engine;
 use crate::find::Finder;
 use crate::graph::{GraphState, graph};
 use crate::model::Model;
@@ -67,6 +69,13 @@ pub struct App {
     stepped_at: Option<f64>,
     /// Set by the watcher when the tray may have changed something.
     pub changed_outside: Arc<AtomicBool>,
+    pub engine: Engine,
+    /// The output that `engine` is about.
+    engine_of: Option<String>,
+    /// Set by the watcher when the engine may have written its status.
+    pub engine_changed: Arc<AtomicBool>,
+    /// Asks Windows whether the engine can work on an output.
+    pub link: fn(&str) -> Link,
     synced_at: f64,
     failed_syncs: u32,
     files: (Sender<FileEvent>, Receiver<FileEvent>),
@@ -91,6 +100,10 @@ impl App {
             reveal: false,
             stepped_at: None,
             changed_outside: Arc::default(),
+            engine: Engine::Missing,
+            engine_of: None,
+            engine_changed: Arc::default(),
+            link: |_| Link::Missing,
             synced_at: f64::NEG_INFINITY,
             failed_syncs: 0,
             files: channel(),
@@ -112,6 +125,17 @@ impl App {
         match suzu_setup::output_devices() {
             Ok(devices) => self.model.set_devices(devices),
             Err(error) => self.error(format!("Couldn't list the outputs: {error}")),
+        }
+        self.engine_changed.store(true, Ordering::Relaxed);
+    }
+
+    fn look_at_engine(&mut self) {
+        // Cleared first, so that a change during the look counts again.
+        let changed = self.engine_changed.swap(false, Ordering::Relaxed);
+        let output = &self.model.state.device;
+        if changed || self.engine_of != *output {
+            self.engine = Engine::read(self.model.store(), output.as_deref(), self.link);
+            self.engine_of = output.clone();
         }
     }
 
@@ -142,6 +166,7 @@ impl App {
         self.receive(&ctx);
         self.receive_presets(&ctx);
         self.keys(&ctx);
+        self.look_at_engine();
 
         let full = ui.max_rect();
         let side = Rect::from_min_size(full.min, vec2(SIDEBAR, full.height()));

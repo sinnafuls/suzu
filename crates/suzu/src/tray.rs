@@ -6,12 +6,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use suzu_setup::install::{self, Link};
 use suzu_setup::process::{self, Instance, Waker};
 use tray_icon::menu::{
     CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem as Predefined, Submenu,
 };
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
+use crate::engine::Engine;
 use crate::model::Model;
 use crate::store::Store;
 
@@ -45,6 +47,15 @@ pub fn run(store: &Store) {
         });
     }
 
+    let engine_changed = Arc::new(AtomicBool::new(false));
+    let folder = store.live_dir();
+    let _ = std::fs::create_dir_all(&folder);
+    let flag = engine_changed.clone();
+    let _ = process::watch(&folder, move || {
+        flag.store(true, Ordering::Relaxed);
+        waker.wake();
+    });
+
     let (sender, events) = channel();
     let menu_sender = sender.clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
@@ -63,7 +74,7 @@ pub fn run(store: &Store) {
         }
     }));
 
-    let mut view = View::read(store);
+    let mut view = View::read(store, install::link);
     if !view.show {
         return;
     }
@@ -94,8 +105,14 @@ pub fn run(store: &Store) {
                 }
             }
         }
+        // Every step of a drag comes by here, so it only looks at the engine.
+        if engine_changed.swap(false, Ordering::Relaxed)
+            && problem(store, view.output.as_deref(), install::link) != view.problem
+        {
+            changed.store(true, Ordering::Relaxed);
+        }
         if changed.swap(false, Ordering::Relaxed) {
-            let new = View::read(store);
+            let new = View::read(store, install::link);
             if !new.show {
                 return false;
             }
@@ -163,6 +180,10 @@ fn act(store: &Store, id: &str) -> std::io::Result<()> {
     result
 }
 
+fn problem(store: &Store, output: Option<&str>, link: fn(&str) -> Link) -> Option<&'static str> {
+    Engine::read(store, output, link).problem()
+}
+
 /// Everything the icon and its menu show.
 #[derive(PartialEq, Debug)]
 struct View {
@@ -172,6 +193,9 @@ struct View {
     current: String,
     active: Option<String>,
     device: String,
+    output: Option<String>,
+    /// Why the EQ is not heard, if it is not.
+    problem: Option<&'static str>,
     /// IEM, then its profiles as ID and name.
     groups: Vec<(String, Vec<(String, String)>)>,
     /// Windows ticks what was clicked, whether that is right or not.
@@ -179,7 +203,7 @@ struct View {
 }
 
 impl View {
-    fn read(store: &Store) -> Self {
+    fn read(store: &Store, link: fn(&str) -> Link) -> Self {
         let (model, _) = Model::load(store.clone());
         let mut groups: Vec<(String, Vec<(String, String)>)> = Vec::new();
         for profile in &model.profiles {
@@ -200,16 +224,22 @@ impl View {
             current,
             active: model.active().map(|p| p.id.clone()),
             device: model.device_name().to_owned(),
+            problem: problem(store, model.state.device.as_deref(), link),
+            output: model.state.device.clone(),
             groups,
             stale: false,
         }
     }
 
     fn tooltip(&self) -> String {
-        let off = if self.eq_on { "" } else { " (EQ off)" };
+        let note = match self.problem {
+            _ if !self.eq_on => " (EQ off)".to_owned(),
+            Some(problem) => format!("\nEngine: {problem}"),
+            None => String::new(),
+        };
         // Windows takes 127 UTF-16 units at most.
         let name: String = self.current.chars().take(50).collect();
-        format!("{name}{off}")
+        format!("{name}{note}")
     }
 
     fn menu(&self) -> Menu {
@@ -242,8 +272,8 @@ impl View {
     }
 
     fn icon(&self, size: u32) -> Icon {
-        // The mark for "not working" stays until there is an engine.
-        let pixels = draw_icon(size, self.eq_on, self.eq_on);
+        let warn = self.eq_on && self.problem.is_some();
+        let pixels = draw_icon(size, self.eq_on, warn);
         Icon::from_rgba(pixels, size, size).expect("the size matches the pixels")
     }
 }
@@ -352,8 +382,11 @@ mod tests {
         window.save_active().unwrap();
         window.sync().unwrap();
 
-        let view = View::read(&store);
+        let view = View::read(&store, |_| Link::Connected);
         assert_eq!(view.tooltip(), "KE4 / Two");
+        let broken = View::read(&store, |_| Link::Missing);
+        assert_eq!(broken.tooltip(), "KE4 / Two\nEngine: Not installed");
+        assert!(broken != view, "the icon gets its mark");
         assert_eq!(view.groups.len(), 2);
         assert_eq!(plain(&view.groups[0].0), "B && W");
         // The menu is real: its texts and ticks can be read back.
@@ -394,12 +427,15 @@ mod tests {
         let one = view.groups[0].1[0].0.clone();
         act(&store, &format!("{PROFILE}{one}")).unwrap();
         assert_eq!(live(), bands(1).bands);
-        assert_eq!(View::read(&store).active, Some(one));
+        assert_eq!(View::read(&store, |_| Link::Connected).active, Some(one));
         act(&store, FLAT).unwrap();
         assert!(live().is_empty());
-        assert_eq!(View::read(&store).tooltip(), "Flat");
+        assert_eq!(View::read(&store, |_| Link::Connected).tooltip(), "Flat");
         act(&store, EQ).unwrap();
-        assert_eq!(View::read(&store).tooltip(), "Flat (EQ off)");
+        assert_eq!(
+            View::read(&store, |_| Link::Connected).tooltip(),
+            "Flat (EQ off)"
+        );
         assert_eq!(
             written(file.parent().unwrap()),
             before,
