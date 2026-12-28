@@ -1,13 +1,12 @@
-//! Title bar, window edges, the notice bar, footer and messages.
+//! Title bar, window edges, footer and messages.
 
 use eframe::egui::{
-    Align2, CursorIcon, Id, OpenUrl, PointerButton, Rect, ResizeDirection, Sense, StrokeKind, Ui,
+    Align2, CursorIcon, Id, PointerButton, Rect, ResizeDirection, Sense, StrokeKind, Ui,
     ViewportCommand, pos2, vec2,
 };
 use suzu_core::{Eq, Preamp};
 
 use crate::app::App;
-use crate::backend::Status;
 use crate::dialogs::Dialog;
 use crate::icons::Icon;
 use crate::model::{Side, set_auto_preamp};
@@ -21,7 +20,9 @@ use crate::widgets::{
 /// Unlike `Sense::click_and_drag()`, not a stop for the Tab key.
 pub const MOUSE_ONLY: Sense = Sense::CLICK.union(Sense::DRAG);
 
-const DOWNLOAD_PAGE: &str = "https://sourceforge.net/projects/equalizerapo/";
+/// Until Suzu has its own audio engine.
+pub const NO_ENGINE: &str =
+    "Suzu's audio engine comes in a later version. Changes are saved, but not heard yet.";
 
 fn is_maximized(ui: &Ui) -> bool {
     ui.input(|i| i.viewport().maximized.unwrap_or(false))
@@ -190,53 +191,6 @@ impl App {
         });
     }
 
-    // Notice bar
-
-    pub fn has_notice(&self) -> bool {
-        self.status != Status::Linked
-    }
-
-    pub fn notice(&mut self, ui: &mut Ui, rect: Rect) {
-        ui.painter().rect_filled(rect, 0, SURFACE);
-        ui.painter()
-            .hline(rect.x_range(), rect.bottom() - 0.5, line(BORDER));
-        let (message, button) = match &self.status {
-            Status::NotInstalled => (
-                "Equalizer APO isn't installed yet, so changes can't be heard".to_owned(),
-                "Get it",
-            ),
-            Status::NotLinked => (
-                "Equalizer APO isn't loading Suzu's EQ yet".to_owned(),
-                "Set up",
-            ),
-            Status::Error(error) => (error.clone(), "Try again"),
-            Status::Linked => return,
-        };
-        let width = button_width(ui, button, false);
-        let place = Rect::from_min_size(
-            pos2(rect.right() - 12.0 - width, rect.center().y - CONTROL / 2.0),
-            vec2(width, CONTROL),
-        );
-        Icon::Warning.paint(
-            ui.painter(),
-            pos2(rect.left() + 24.0, rect.center().y),
-            16.0,
-            WARN,
-        );
-        let area = Rect::from_min_max(
-            rect.min + vec2(42.0, 0.0),
-            pos2(place.left() - 8.0, rect.bottom()),
-        );
-        text(ui, area, Align2::LEFT_CENTER, &message, body(), TEXT2);
-        if button_at(ui, place, Kind::Secondary, None, button).clicked() {
-            match self.status {
-                Status::NotInstalled => ui.open_url(OpenUrl::new_tab(DOWNLOAD_PAGE)),
-                Status::NotLinked => self.dialog = Some(Dialog::Link),
-                _ => self.refresh(),
-            }
-        }
-    }
-
     // Footer
 
     pub fn footer(&mut self, ui: &mut Ui, rect: Rect, eq: &mut Eq, editable: bool) {
@@ -253,6 +207,10 @@ impl App {
         let status_width = text_width(ui, label, body());
         let status = slot(rect.right() - 16.0 - status_width, status_width + 1.0);
         text(ui, status, Align2::LEFT_CENTER, label, body(), TEXT2);
+        if self.model.state.eq_on {
+            ui.interact(status, Self::id("status"), Sense::HOVER)
+                .on_hover_text(NO_ENGINE);
+        }
         ui.painter()
             .circle_filled(pos2(status.left() - 11.0, rect.center().y), 3.5, color);
 
@@ -320,14 +278,11 @@ impl App {
         }
     }
 
-    pub fn status_label(&self) -> (&'static str, eframe::egui::Color32) {
-        match &self.status {
-            _ if !self.model.state.eq_on => ("EQ off", TEXT3),
-            Status::NotInstalled => ("Not installed", WARN),
-            Status::NotLinked => ("Not set up", WARN),
-            Status::Error(_) => ("Problem", ERR),
-            Status::Linked if !self.model.device_connected() => ("Waiting", TEXT3),
-            Status::Linked => ("Connected", OK),
+    fn status_label(&self) -> (&'static str, eframe::egui::Color32) {
+        if self.model.state.eq_on {
+            ("No engine yet", WARN)
+        } else {
+            ("EQ off", TEXT3)
         }
     }
 

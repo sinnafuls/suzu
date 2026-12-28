@@ -68,9 +68,13 @@ pub fn device(id: &str, is_default: bool) -> OutputDevice {
     }
 }
 
+pub fn store_in(dir: &TempDir) -> Store {
+    Store::new(dir.path().join("Suzu"), dir.path().join("live/active.toml"))
+}
+
 /// A model with one output, "dac".
 pub fn model_in(dir: &TempDir) -> Model {
-    let (mut model, unreadable) = Model::load(Store::new(dir.path().into()));
+    let (mut model, unreadable) = Model::load(store_in(dir));
     assert!(unreadable.is_empty());
     model.set_devices(vec![device("dac", true)]);
     model

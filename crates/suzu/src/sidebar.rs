@@ -16,6 +16,7 @@ enum Action {
     Edit(String, bool),
     Duplicate(String),
     Export(String),
+    Reset(String),
     Delete(String),
     Collapse(String),
 }
@@ -131,6 +132,9 @@ impl App {
                     if menu_item(ui, "Export\u{2026}", false, TEXT) {
                         action = Some(Action::Export(id()));
                     }
+                    if profile.source.is_some() && menu_item(ui, "Reset to AutoEq", false, TEXT) {
+                        action = Some(Action::Reset(id()));
+                    }
                     if menu_item(ui, "Delete", false, ERR) {
                         action = Some(Action::Delete(id()));
                     }
@@ -176,6 +180,12 @@ impl App {
                 if let Some(profile) = self.model.profiles.iter().find(|p| p.id == id) {
                     self.export_file(ui.ctx(), profile);
                 }
+            }
+            Action::Reset(id) => {
+                self.selected = None;
+                self.page = Page::Eq;
+                let result = self.model.reset_to_source(&id);
+                self.check("Couldn't save your changes", result);
             }
             Action::Delete(id) => match self.model.delete(&id) {
                 Ok(deleted) => {

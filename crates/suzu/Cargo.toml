@@ -20,6 +20,5 @@ suzu-setup.workspace = true
 toml.workspace = true
 
 [features]
-# For testing only: SUZU_EQAPO_DIR stands in for a real Equalizer APO config
-# folder, and SUZU_ZOOM for a display scale.
+# For testing only: SUZU_ZOOM stands in for a display scale.
 dev-tools = []

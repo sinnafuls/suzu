@@ -1,13 +1,14 @@
 //! The window's contents, and what happens between frames.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use eframe::egui::{Context, Event, Id, Key, KeyboardShortcut, Modifiers, Rect, Ui, pos2, vec2};
 use suzu_core::export;
 
-use crate::backend::{Backend, DeviceEq, EqApoBackend, Status};
 use crate::dialogs::{Dialog, Import};
 use crate::graph::{GraphState, graph};
 use crate::model::Model;
@@ -23,7 +24,6 @@ const STEP_PAUSE: f64 = 0.4;
 const TOAST_SECONDS: f64 = 10.0;
 
 pub const FOOTER: f32 = 40.0;
-pub const NOTICE: f32 = 44.0;
 
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::S);
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::O);
@@ -53,8 +53,6 @@ enum FileEvent {
 
 pub struct App {
     pub model: Model,
-    pub backend: EqApoBackend,
-    pub status: Status,
     pub page: Page,
     pub selected: Option<usize>,
     pub dialog: Option<Dialog>,
@@ -64,10 +62,10 @@ pub struct App {
     reveal: bool,
     /// When the last wheel or arrow step happened.
     stepped_at: Option<f64>,
-    sent: Option<Vec<DeviceEq>>,
-    sent_at: f64,
-    failed_writes: u32,
-    saved_state: Option<crate::store::State>,
+    /// Set by the watcher when the tray may have changed something.
+    pub changed_outside: Arc<AtomicBool>,
+    synced_at: f64,
+    failed_syncs: u32,
     files: (Sender<FileEvent>, Receiver<FileEvent>),
     /// The window, for file dialogs to sit on.
     parent: Option<rfd::FileDialog>,
@@ -75,12 +73,10 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(store: Store, backend: EqApoBackend) -> Self {
+    pub fn new(store: Store) -> Self {
         let (model, unreadable) = Model::load(store);
         let mut app = Self {
             model,
-            status: backend.status(),
-            backend,
             page: Page::Eq,
             selected: None,
             dialog: None,
@@ -88,10 +84,9 @@ impl App {
             graph: GraphState::default(),
             reveal: false,
             stepped_at: None,
-            sent: None,
-            sent_at: f64::NEG_INFINITY,
-            failed_writes: 0,
-            saved_state: None,
+            changed_outside: Arc::default(),
+            synced_at: f64::NEG_INFINITY,
+            failed_syncs: 0,
             files: channel(),
             parent: None,
             started: false,
@@ -105,14 +100,12 @@ impl App {
         app
     }
 
-    /// Asks Windows and Equalizer APO how things are now.
+    /// Asks Windows which outputs there are now.
     pub fn refresh(&mut self) {
         match suzu_setup::output_devices() {
             Ok(devices) => self.model.set_devices(devices),
             Err(error) => self.error(format!("Couldn't list the outputs: {error}")),
         }
-        self.backend = EqApoBackend::find();
-        self.status = self.backend.status();
     }
 
     pub fn error(&mut self, text: String) {
@@ -161,11 +154,6 @@ impl App {
         if self.page == Page::Settings {
             self.settings(ui, rest);
             return;
-        }
-        if self.has_notice() {
-            let bar = Rect::from_min_size(rest.min, vec2(rest.width(), NOTICE));
-            self.notice(ui, bar);
-            rest.min.y = bar.bottom();
         }
         let foot = Rect::from_min_max(pos2(rest.left(), rest.bottom() - FOOTER), rest.max);
         rest.max.y = foot.top();
@@ -372,12 +360,7 @@ impl App {
     fn finish(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.time);
         self.end_gesture(ctx, now);
-        self.apply_eq(ctx, now);
-        if self.saved_state.as_ref() != Some(&self.model.state) {
-            let result = self.model.save_state();
-            self.saved_state = Some(self.model.state.clone());
-            self.check("Couldn't save the app's settings", result);
-        }
+        self.sync(ctx, now);
         if let Some(toast) = &mut self.toast {
             if !toast.error && toast.until == f64::INFINITY {
                 toast.until = now + TOAST_SECONDS;
@@ -421,44 +404,49 @@ impl App {
         }
     }
 
-    fn apply_eq(&mut self, ctx: &Context, now: f64) {
-        let outputs = self.model.outputs();
-        if self.sent.as_ref() == Some(&outputs) {
+    /// Shares changes with the tray and the engine, in both directions.
+    fn sync(&mut self, ctx: &Context, now: f64) {
+        if !self.changed_outside.load(Ordering::Relaxed) && !self.model.needs_sync() {
             return;
         }
-        let left = WRITE_INTERVAL - (now - self.sent_at);
+        let left = WRITE_INTERVAL - (now - self.synced_at);
         if left > 0.0 {
             ctx.request_repaint_after(Duration::from_secs_f64(left));
             return;
         }
-        self.sent_at = now;
-        match self.backend.apply(&outputs) {
-            Ok(()) => {
-                self.sent = Some(outputs);
-                self.failed_writes = 0;
+        self.synced_at = now;
+        // Cleared first, so that a change during the sync counts again.
+        self.changed_outside.store(false, Ordering::Relaxed);
+        match self.model.sync() {
+            Ok(moved) => {
+                self.failed_syncs = 0;
+                if moved {
+                    self.selected = None;
+                    ctx.request_repaint();
+                }
             }
-            // Equalizer APO may be reading the file at this moment.
-            Err(_) if self.failed_writes < 10 => {
-                self.failed_writes += 1;
-                ctx.request_repaint_after(Duration::from_secs_f64(WRITE_INTERVAL));
-            }
+            // Another program, like a virus scanner, may hold a file briefly.
             Err(error) => {
-                self.sent = Some(outputs);
-                self.failed_writes = 0;
-                self.error(format!("Couldn't update the EQ: {error}"));
+                self.failed_syncs += 1;
+                let mut wait = WRITE_INTERVAL;
+                if self.failed_syncs == 10 {
+                    self.error(format!("Couldn't save your changes: {error}"));
+                }
+                if self.failed_syncs >= 10 {
+                    wait = 5.0;
+                }
+                self.synced_at = now + wait - WRITE_INTERVAL;
+                self.changed_outside.store(true, Ordering::Relaxed);
+                ctx.request_repaint_after(Duration::from_secs_f64(wait));
             }
         }
     }
 
     /// Writes whatever is still waiting. The EQ keeps playing after this.
     pub fn close(&mut self) {
-        self.model.settle();
+        self.model.set_preview(None);
         let _ = self.model.save_active();
-        let _ = self.model.save_state();
-        let outputs = self.model.outputs();
-        if self.sent.as_ref() != Some(&outputs) {
-            let _ = self.backend.apply(&outputs);
-        }
+        let _ = self.model.sync();
     }
 
     pub fn id(name: &str) -> Id {

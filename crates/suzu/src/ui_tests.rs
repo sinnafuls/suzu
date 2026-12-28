@@ -2,7 +2,6 @@
 //! Controls are found by their accessibility names.
 
 use std::collections::HashMap;
-use std::fs;
 use std::time::Duration;
 
 use eframe::egui::{
@@ -12,11 +11,10 @@ use eframe::egui::{
 use suzu_core::{BandKind, Eq, Preamp};
 
 use crate::app::{App, Page};
-use crate::backend::EqApoBackend;
 use crate::dialogs::Dialog;
-use crate::model::Side;
-use crate::store::Store;
-use crate::testing::{TempDir, bands, device, preset, preset_text};
+use crate::live::{self, DeviceEq};
+use crate::model::{Model, Side};
+use crate::testing::{TempDir, bands, device, preset, preset_text, store_in};
 
 struct Window {
     app: App,
@@ -29,21 +27,16 @@ struct Window {
     modifiers: Modifiers,
     sent_modifiers: Modifiers,
     mouse: Pos2,
-    config: std::path::PathBuf,
     dir: TempDir,
 }
 
 impl Window {
     fn new() -> Self {
-        Self::open(TempDir::new(), "Include: suzu.txt\r\n")
+        Self::open(TempDir::new())
     }
 
-    fn open(dir: TempDir, config_txt: &str) -> Self {
-        let config = dir.path().join("eqapo");
-        fs::create_dir_all(&config).unwrap();
-        fs::write(config.join("config.txt"), config_txt).unwrap();
-        let store = Store::new(dir.path().join("Suzu"));
-        let mut app = App::new(store, EqApoBackend::new(Some(config.clone())));
+    fn open(dir: TempDir) -> Self {
+        let mut app = App::new(store_in(&dir));
         app.model.set_devices(vec![device("{0}.{dac}", true)]);
         let ctx = Context::default();
         ctx.enable_accesskit();
@@ -57,7 +50,6 @@ impl Window {
             modifiers: Modifiers::NONE,
             sent_modifiers: Modifiers::NONE,
             mouse: Pos2::ZERO,
-            config,
             dir,
         };
         window.settle();
@@ -67,7 +59,7 @@ impl Window {
     /// Closes the window and opens it again on the same files.
     fn restart(mut self) -> Self {
         self.app.close();
-        Self::open(self.dir, "Include: suzu.txt\r\n")
+        Self::open(self.dir)
     }
 
     fn with(eq: Eq) -> Self {
@@ -209,8 +201,9 @@ impl Window {
         self.app.model.current()
     }
 
-    fn played(&self) -> String {
-        fs::read_to_string(self.config.join("suzu.txt")).unwrap()
+    /// What the engine would play.
+    fn played(&self) -> DeviceEq {
+        live::read(&self.dir.path().join("live/active.toml")).remove(0)
     }
 
     /// Where a value sits on the graph, with the ±12 dB scale.
@@ -257,8 +250,9 @@ fn pasting_an_autoeq_preset_makes_it_play() {
         ("Kiwi Ears KE4", "Imported")
     );
     assert_eq!(profile.saved, preset("kiwi-ears-ke4"));
-    let played = suzu_core::import(&window.played()).into_eq();
-    assert_eq!(played, preset("kiwi-ears-ke4"));
+    let played = window.played();
+    assert_eq!(played.bands, preset("kiwi-ears-ke4").bands);
+    assert_eq!(played.preamp_db, -4.3);
 }
 
 #[test]
@@ -274,7 +268,7 @@ fn dragging_a_point_changes_the_sound_and_is_one_undo_step() {
     let point = window.graph_at(band.freq_hz, band.gain_db);
     assert!(point.distance(to) < 8.0, "{band:?}");
     assert_eq!(window.app.selected, Some(0));
-    let played = suzu_core::import(&window.played());
+    let played = window.played();
     assert_eq!(
         played.bands,
         window.eq().bands,
@@ -474,10 +468,7 @@ fn switching_profiles_keeps_drafts_and_changes_the_sound() {
     window.click("KE4 EQ");
     window.settle();
     assert!(window.app.dialog.is_none(), "switching never asks");
-    assert_eq!(
-        suzu_core::import(&window.played()).bands,
-        preset("kiwi-ears-ke4").bands
-    );
+    assert_eq!(window.played().bands, preset("kiwi-ears-ke4").bands);
     assert!(window.has("Waner EQ *"), "still marked");
 
     let mut window = window.restart();
@@ -485,12 +476,12 @@ fn switching_profiles_keeps_drafts_and_changes_the_sound() {
     window.click("Waner EQ *");
     window.settle();
     assert_eq!(window.eq().bands[0].gain_db, 1.0);
-    assert_eq!(suzu_core::import(&window.played()).bands[0].gain_db, 1.0);
+    assert_eq!(window.played().bands[0].gain_db, 1.0);
     window.key(CTRL, Key::S);
     assert!(window.has("Waner EQ") && !window.app.model.is_dirty());
     window.click("Flat");
     window.settle();
-    assert!(suzu_core::import(&window.played()).bands.is_empty());
+    assert!(window.played().bands.is_empty());
 }
 
 #[test]
@@ -502,16 +493,16 @@ fn comparing_and_turning_the_eq_off() {
     window.click("The saved profile, at the same level");
     window.settle();
     assert_eq!(window.app.model.side(), Side::B);
-    let b = suzu_core::import(&window.played());
-    assert_eq!((b.bands[0].gain_db, b.preamp_db), (2.0, Some(-6.0)));
+    let b = window.played();
+    assert_eq!((b.bands[0].gain_db, b.preamp_db), (2.0, -6.0));
     window.click("Your changes");
     window.settle();
-    let a = suzu_core::import(&window.played());
-    assert_eq!((a.bands[0].gain_db, a.preamp_db), (6.0, Some(-6.0)));
+    let a = window.played();
+    assert_eq!((a.bands[0].gain_db, a.preamp_db), (6.0, -6.0));
     window.click("EQ");
     window.settle();
-    let off = suzu_core::import(&window.played());
-    assert_eq!((off.bands.len(), off.preamp_db), (0, Some(0.0)));
+    let off = window.played();
+    assert_eq!((off.bands.len(), off.preamp_db), (0, 0.0));
 }
 
 #[test]
@@ -548,23 +539,23 @@ fn deleting_from_the_menu_can_be_undone() {
 }
 
 #[test]
-fn config_txt_changes_only_after_the_user_agrees() {
-    let original = "Preamp: -6 dB\r\n";
-    let mut window = Window::open(TempDir::new(), original);
-    let config = window.config.join("config.txt");
-    window.click("Set up");
-    window.click("Cancel");
+fn a_switch_in_the_tray_reaches_the_open_window() {
+    let mut window = Window::with(bands(1));
+    window.app.model.create("IEM", "Two", bands(2)).unwrap();
     window.settle();
-    assert_eq!(fs::read_to_string(&config).unwrap(), original);
-    window.click("Set up");
-    window.click("Add the line");
+    let (mut tray, _) = Model::load(store_in(&window.dir));
+    let one = tray.profiles.iter().find(|p| p.name == "One").unwrap();
+    let id = one.id.clone();
+    tray.select_profile(Some(&id)).unwrap();
+    tray.state.eq_on = false;
+    tray.sync().unwrap();
+    // The watcher does this in the real window.
+    let changed = &window.app.changed_outside;
+    changed.store(true, std::sync::atomic::Ordering::Relaxed);
     window.settle();
-    assert_eq!(
-        fs::read_to_string(&config).unwrap(),
-        format!("{original}Include: suzu.txt\r\n")
-    );
-    assert!(window.config.join("config.suzu-backup.txt").exists());
-    assert!(!window.has("Set up"));
+    assert_eq!(window.app.model.active().unwrap().name, "One");
+    assert!(!window.app.model.state.eq_on && window.played().bands.is_empty());
+    assert_eq!(window.repaint, Duration::MAX);
 }
 
 #[test]

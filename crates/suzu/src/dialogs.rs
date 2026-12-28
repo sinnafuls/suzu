@@ -1,4 +1,4 @@
-//! New profile, rename, import, and setting up Equalizer APO.
+//! New profile, rename and import.
 
 use eframe::egui::{
     Align, Color32, Context, Frame, Id, Key, Layout, Margin, Modal, RichText, ScrollArea, Ui,
@@ -6,7 +6,6 @@ use eframe::egui::{
 use suzu_core::Eq;
 
 use crate::app::App;
-use crate::backend::{Backend, INCLUDE_LINE};
 use crate::model::{is_empty, names_for_import};
 use crate::store::Profile;
 use crate::theme::*;
@@ -30,7 +29,6 @@ pub enum Dialog {
     New(Names),
     Edit(String, Names),
     Import(Import),
-    Link,
 }
 
 impl Import {
@@ -101,7 +99,6 @@ impl App {
                         names_dialog(ui, "Edit profile", "Save", names, &iems)
                     }
                     Dialog::Import(import) => import_dialog(ui, import, &iems),
-                    Dialog::Link => self.link_dialog(ui),
                 }
             });
         let answer = if modal.should_close() {
@@ -134,40 +131,7 @@ impl App {
                 let result = self.model.create(&names.iem, &names.name, import.into_eq());
                 self.check("Couldn't create the profile", result);
             }
-            Dialog::Link => {
-                let result = self.backend.link().map(|_| ());
-                self.status = self.backend.status();
-                self.check("Couldn't change config.txt", result);
-            }
         }
-    }
-
-    fn link_dialog(&self, ui: &mut Ui) -> Answer {
-        title(ui, "Set up Equalizer APO");
-        let path = self.backend.config_path().unwrap_or_default();
-        note(
-            ui,
-            "Suzu keeps its EQ in its own file, suzu.txt. For Equalizer APO to load it, one line goes at the end of:",
-            TEXT2,
-        );
-        code(ui, &path.display().to_string());
-        note(ui, "The line:", TEXT2);
-        code(ui, INCLUDE_LINE);
-        note(
-            ui,
-            "Nothing else in the file changes. A copy is saved beside it first, as config.suzu-backup.txt.",
-            TEXT2,
-        );
-        let others = self.backend.other_commands();
-        if !others.is_empty() {
-            note(
-                ui,
-                "config.txt already has other commands. They will play on top of Suzu's EQ until you remove them:",
-                WARN,
-            );
-            code(ui, &others.join("\n"));
-        }
-        buttons(ui, "Add the line", true)
     }
 }
 

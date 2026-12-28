@@ -1,11 +1,12 @@
-//! Read-only questions about Windows audio. Nothing here changes the system.
+//! What Suzu asks of Windows. Nothing here changes the system: outputs are only
+//! listed, and `process` ties Suzu's own processes together.
 
-use std::path::PathBuf;
+pub mod process;
 
 use windows::Win32::Devices::FunctionDiscovery::{
     PKEY_Device_FriendlyName, PKEY_DeviceInterface_FriendlyName,
 };
-use windows::Win32::Foundation::{ERROR_SUCCESS, PROPERTYKEY};
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_UNPLUGGED, IMMDevice, IMMDeviceEnumerator,
     MMDeviceEnumerator, PKEY_AudioEngine_DeviceFormat, WAVEFORMATEX, eConsole, eRender,
@@ -15,10 +16,9 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize, STGM_READ,
 };
-use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-use windows::core::{Result, w};
+use windows::core::Result;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutputDevice {
@@ -123,30 +123,6 @@ unsafe fn sample_rate(store: &IPropertyStore) -> Option<f64> {
     }
 }
 
-/// Where Equalizer APO keeps `config.txt`, if it is installed.
-pub fn equalizer_apo_config_dir() -> Option<PathBuf> {
-    let mut buffer = [0u16; 1024];
-    let mut bytes = size_of_val(&buffer) as u32;
-    // SAFETY: `bytes` is the true size of `buffer`, and both outlive the call.
-    let result = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            w!("SOFTWARE\\EqualizerAPO"),
-            w!("ConfigPath"),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buffer.as_mut_ptr().cast()),
-            Some(&mut bytes),
-        )
-    };
-    if result != ERROR_SUCCESS {
-        return None;
-    }
-    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-    let path = String::from_utf16(&buffer[..end]).ok()?;
-    (!path.is_empty()).then(|| path.into())
-}
-
 struct Com(bool);
 
 impl Com {
@@ -183,6 +159,5 @@ mod tests {
             );
         }
         assert!(devices.iter().filter(|d| d.is_default).count() <= 1);
-        println!("Equalizer APO: {:?}", super::equalizer_apo_config_dir());
     }
 }

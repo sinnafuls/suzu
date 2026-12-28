@@ -6,8 +6,8 @@ use std::io;
 use suzu_core::{Eq, Import, Preamp};
 use suzu_setup::OutputDevice;
 
-use crate::backend::DeviceEq;
-use crate::store::{Profile, State, Store, new_id};
+use crate::live::DeviceEq;
+use crate::store::{Profile, Source, State, Store, new_id};
 
 const DEFAULT_RATE: f64 = 48_000.0;
 const UNDO_LIMIT: usize = 200;
@@ -35,6 +35,12 @@ pub struct Model {
     history: HashMap<String, History>,
     flat: Eq,
     compare: Option<Side>,
+    /// Heard and drawn instead of the current EQ, but never stored.
+    preview: Option<Eq>,
+    /// The shared state when it was last read or written.
+    base: State,
+    /// What was last written for the engine.
+    sent: Option<Vec<DeviceEq>>,
 }
 
 impl Model {
@@ -44,11 +50,14 @@ impl Model {
         let mut model = Self {
             store,
             profiles: loaded.profiles,
+            base: loaded.state.clone(),
             state: loaded.state,
             devices: Vec::new(),
             history: HashMap::new(),
             flat: Eq::default(),
             compare: None,
+            preview: None,
+            sent: None,
         };
         model.sort();
         (model, loaded.unreadable)
@@ -85,7 +94,7 @@ impl Model {
     /// Switches to an output and the profile last used on it.
     pub fn select_device(&mut self, id: &str) {
         self.settle();
-        self.compare = None;
+        self.stop_listening();
         if let Some(device) = self.devices.iter().find(|d| d.id == id) {
             let entry = self.state.devices.entry(id.to_owned()).or_default();
             entry.name = device.name.clone();
@@ -98,6 +107,7 @@ impl Model {
         let known = self.state.device.as_ref();
         known
             .and_then(|id| self.state.devices.get(id))
+            .filter(|d| !d.name.is_empty())
             .map_or("No output", |d| &d.name)
     }
 
@@ -120,8 +130,7 @@ impl Model {
     // Current profile
 
     fn active_id(&self) -> Option<&str> {
-        let device = self.state.devices.get(self.state.device.as_ref()?)?;
-        device.profile.as_deref()
+        self.state.in_use().1
     }
 
     /// `None` means Flat.
@@ -138,7 +147,7 @@ impl Model {
     /// Switches profile. Unsaved changes stay on the old one as a draft.
     pub fn select_profile(&mut self, id: Option<&str>) -> io::Result<()> {
         self.settle();
-        self.compare = None;
+        self.stop_listening();
         let result = self.save_active();
         let device = self.state.device.clone().unwrap_or_default();
         // Without any output there is still something to edit.
@@ -154,6 +163,9 @@ impl Model {
 
     /// The EQ to draw. During B it is the saved one.
     pub fn shown(&self) -> &Eq {
+        if let Some(preview) = &self.preview {
+            return preview;
+        }
         match (self.compare, self.active()) {
             (Some(Side::B), Some(profile)) => &profile.saved,
             _ => self.current(),
@@ -161,7 +173,7 @@ impl Model {
     }
 
     pub fn can_edit(&self) -> bool {
-        self.active().is_some() && self.compare != Some(Side::B)
+        self.active().is_some() && self.compare != Some(Side::B) && self.preview.is_none()
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -247,10 +259,66 @@ impl Model {
 
     pub fn compare(&mut self, side: Side) {
         self.settle();
+        if self.is_previewing() {
+            return;
+        }
         // Plain A only becomes level-matched once B has been heard.
         if self.is_dirty() && (self.compare.is_some() || side == Side::B) {
             self.compare = Some(side);
         }
+    }
+
+    // Preview
+
+    /// Plays an EQ in place of the current one, or stops doing so. Nothing
+    /// about the profiles changes either way.
+    pub fn set_preview(&mut self, eq: Option<Eq>) {
+        self.settle();
+        self.stop_listening();
+        self.preview = eq.filter(|eq| eq.validate().is_ok());
+    }
+
+    pub fn is_previewing(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// Ends A/B and any preview.
+    fn stop_listening(&mut self) {
+        self.compare = None;
+        self.preview = None;
+    }
+
+    // Sharing with the other process
+
+    pub fn needs_sync(&self) -> bool {
+        self.state != self.base || self.sent.as_ref() != Some(&self.outputs())
+    }
+
+    /// Takes in what the other process changed, then writes the shared state
+    /// and the live EQ. Returns whether it switched the profile or output.
+    pub fn sync(&mut self) -> io::Result<bool> {
+        let _lock = self.store.lock()?;
+        let disk = self.store.read_state();
+        let merged = match &disk {
+            Some(disk) => self.state.merge(&self.base, disk),
+            None => self.state.clone(),
+        };
+        let moved = merged.in_use() != self.state.in_use();
+        if moved {
+            // Keep unsaved changes on the profile we are leaving.
+            self.settle();
+            self.save_active()?;
+            self.stop_listening();
+        }
+        self.state = merged;
+        if disk.as_ref() != Some(&self.state) {
+            self.store.save_state(&self.state)?;
+        }
+        self.base = self.state.clone();
+        let outputs = self.outputs();
+        self.store.write_live(&outputs)?;
+        self.sent = Some(outputs);
+        Ok(moved)
     }
 
     // Sound
@@ -266,6 +334,11 @@ impl Model {
                     .iter()
                     .find(|p| Some(&p.id) == device.profile.as_ref());
                 let mut eq = profile.map_or(&self.flat, Profile::current);
+                if let Some(preview) = &self.preview
+                    && Some(id) == self.state.device.as_ref()
+                {
+                    eq = preview;
+                }
                 let mut preamp_db = eq.preamp_db(rate).unwrap_or(0.0);
                 if let (Some(side), Some(profile), true) = (
                     self.compare,
@@ -294,6 +367,16 @@ impl Model {
 
     /// Creates a profile and switches to it. Never replaces another one.
     pub fn create(&mut self, iem: &str, name: &str, eq: Eq) -> io::Result<()> {
+        self.create_from(iem, name, eq, None)
+    }
+
+    pub fn create_from(
+        &mut self,
+        iem: &str,
+        name: &str,
+        eq: Eq,
+        source: Option<Source>,
+    ) -> io::Result<()> {
         let profile = Profile {
             id: new_id(iem, name, &self.profiles),
             name: name.trim().to_owned(),
@@ -301,6 +384,7 @@ impl Model {
             notes: String::new(),
             saved: eq,
             draft: None,
+            source,
         };
         self.store.save_profile(&profile)?;
         let id = profile.id.clone();
@@ -315,7 +399,23 @@ impl Model {
             return Ok(());
         };
         let name = format!("{} copy", profile.name);
-        self.create(&profile.iem, &name, profile.current().clone())
+        let eq = profile.current().clone();
+        self.create_from(&profile.iem, &name, eq, profile.source)
+    }
+
+    /// Goes back to the bands AutoEq gave, as an unsaved change.
+    pub fn reset_to_source(&mut self, id: &str) -> io::Result<()> {
+        let source = self.profiles.iter().find(|p| p.id == id);
+        let Some(original) = source
+            .and_then(|p| p.source.as_ref())
+            .map(|s| s.original.clone())
+        else {
+            return Ok(());
+        };
+        self.select_profile(Some(id))?;
+        self.set_current(original);
+        self.settle();
+        self.save_active()
     }
 
     pub fn rename(&mut self, id: &str, iem: &str, name: &str) -> io::Result<()> {
@@ -335,7 +435,7 @@ impl Model {
         };
         self.store.delete_profile(id)?;
         if self.active_id() == Some(id) {
-            self.compare = None;
+            self.stop_listening();
         }
         // Outputs keep the ID: they fall back to Flat, and an undo brings back
         // the profile where it was in use.
@@ -352,7 +452,7 @@ impl Model {
     /// Makes the current EQ the saved one.
     pub fn save(&mut self) -> io::Result<()> {
         self.settle();
-        self.compare = None;
+        self.stop_listening();
         let Some(mut profile) = self.active().cloned() else {
             return Ok(());
         };
@@ -370,10 +470,6 @@ impl Model {
     /// Writes the active profile with its draft.
     pub fn save_active(&self) -> io::Result<()> {
         self.active().map_or(Ok(()), |p| self.store.save_profile(p))
-    }
-
-    pub fn save_state(&self) -> io::Result<()> {
-        self.store.save_state(&self.state)
     }
 
     pub fn iems(&self) -> Vec<String> {
@@ -417,7 +513,8 @@ pub fn is_empty(import: &Import) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{TempDir, bands, device, model_in, preset};
+    use crate::live;
+    use crate::testing::{TempDir, bands, device, model_in, preset, store_in};
     use std::fs;
 
     #[test]
@@ -450,7 +547,7 @@ mod tests {
                 .id
                 .clone();
             model.select_profile(Some(&id)).unwrap();
-            model.save_state().unwrap();
+            model.sync().unwrap();
         }
         let model = model_in(&dir);
         let names: Vec<_> = model
@@ -487,7 +584,7 @@ mod tests {
         model.select_profile(Some(&first)).unwrap();
         assert!(model.is_dirty());
         assert_eq!(model.current(), &bands(5));
-        model.save_state().unwrap();
+        model.sync().unwrap();
 
         let mut model = model_in(&dir);
         assert!(model.is_dirty());
@@ -654,11 +751,117 @@ mod tests {
             "version=1\nid='x'\nname='x'\niem='x'\n[eq]\nauto_preamp=true\n[[eq.bands]]\non=true\ntype='peak'\nfreq_hz=nan\ngain_db=1.0\nq=1.0\n",
         )
         .unwrap();
-        let (model, mut unreadable) = Model::load(Store::new(dir.path().into()));
+        let (model, mut unreadable) = Model::load(store_in(&dir));
         unreadable.sort();
         assert_eq!(model.profiles.len(), 5);
         assert_eq!(unreadable, ["huge.toml", "junk.toml", "range.toml"]);
         assert!(folder.join("junk.toml").exists());
+    }
+
+    #[test]
+    fn two_processes_see_each_others_changes() {
+        let dir = TempDir::new();
+        let live = dir.path().join("live/active.toml");
+        let mut window = model_in(&dir);
+        window.create("A", "One", bands(1)).unwrap();
+        window.create("B", "Two", bands(2)).unwrap();
+        window.sync().unwrap();
+        assert!(!window.needs_sync());
+        let one = window.profiles[0].id.clone();
+
+        // The tray switches while the window has an edit it has not saved.
+        window.set_current(bands(5));
+        let (mut tray, _) = Model::load(store_in(&dir));
+        tray.select_profile(Some(&one)).unwrap();
+        tray.sync().unwrap();
+        assert_eq!(live::read(&live)[0].bands, bands(1).bands);
+        assert!(window.sync().unwrap(), "the window notices");
+        assert_eq!(window.active().unwrap().name, "One");
+        assert_eq!(live::read(&live)[0].bands, bands(1).bands);
+        assert!(!window.sync().unwrap());
+        let two = &window.profiles[1];
+        assert_eq!(two.draft.as_ref(), Some(&bands(5)), "the edit is kept");
+        let (tray, _) = Model::load(store_in(&dir));
+        assert_eq!(tray.profiles[1].draft.as_ref(), Some(&bands(5)));
+
+        // And the reverse, with each side changing something else.
+        let (mut tray, _) = Model::load(store_in(&dir));
+        tray.state.eq_on = false;
+        tray.sync().unwrap();
+        let id = two.id.clone();
+        window.select_profile(Some(&id)).unwrap();
+        assert!(!window.sync().unwrap());
+        assert!(!window.state.eq_on);
+        let (tray, _) = Model::load(store_in(&dir));
+        assert_eq!(tray.active().unwrap().name, "Two");
+        assert!(live::read(&live)[0].bands.is_empty());
+    }
+
+    #[test]
+    fn a_preview_leaves_no_trace() {
+        let dir = TempDir::new();
+        let live = dir.path().join("live/active.toml");
+        let mut model = model_in(&dir);
+        model.create("A", "One", bands(1)).unwrap();
+        model.set_current(bands(4));
+        model.settle();
+        model.save_active().unwrap();
+        model.sync().unwrap();
+        let before = (model.profiles.clone(), model.state.clone());
+        let file = fs::read(&live).unwrap();
+
+        for n in [7, 9] {
+            model.set_preview(Some(bands(n)));
+            model.sync().unwrap();
+            assert_eq!(live::read(&live)[0].bands, bands(n).bands);
+            assert_eq!(model.shown(), &bands(n));
+        }
+        model.set_current(bands(2));
+        model.undo();
+        model.compare(Side::B);
+        assert_eq!(model.shown(), &bands(9), "nothing else changes meanwhile");
+
+        // A crash here: the next start plays the real profile again.
+        let mut restarted = model_in(&dir);
+        restarted.sync().unwrap();
+        assert_eq!(fs::read(&live).unwrap(), file);
+
+        model.set_preview(None);
+        model.sync().unwrap();
+        assert_eq!((model.profiles.clone(), model.state.clone()), before);
+        assert_eq!(model.current(), &bands(4));
+        assert_eq!(fs::read(&live).unwrap(), file);
+        model.undo();
+        assert_eq!(model.current(), &bands(1), "undo still works after it");
+    }
+
+    #[test]
+    fn a_profile_can_go_back_to_its_source() {
+        let dir = TempDir::new();
+        let mut model = model_in(&dir);
+        let source = Source {
+            measurer: "crinacle".into(),
+            rig: Some("711".into()),
+            path: "crinacle/711 in-ear/KE4".into(),
+            added: "2026-12-28".into(),
+            original: bands(3),
+        };
+        model
+            .create_from("KE4", "AutoEq", bands(3), Some(source.clone()))
+            .unwrap();
+        model.set_current(bands(5));
+        model.save().unwrap();
+        let mut model = {
+            model.sync().unwrap();
+            model_in(&dir)
+        };
+        assert_eq!(model.active().unwrap().source.as_ref(), Some(&source));
+        let id = model.active().unwrap().id.clone();
+        model.reset_to_source(&id).unwrap();
+        assert_eq!(model.current(), &bands(3));
+        assert_eq!(model.active().unwrap().saved, bands(5), "not saved yet");
+        model.undo();
+        assert_eq!(model.current(), &bands(5));
     }
 
     #[test]

@@ -3,11 +3,10 @@
 use eframe::egui::{Align2, CornerRadius, Id, Rect, ScrollArea, StrokeKind, Ui, pos2, vec2};
 
 use crate::app::App;
-use crate::backend::Status;
-use crate::dialogs::Dialog;
 use crate::icons::Icon;
 use crate::theme::*;
 use crate::widgets::{Kind, button_at, button_width, switch_at, text};
+use crate::window::NO_ENGINE;
 
 const LICENCES: &str = "Suzu: MIT or Apache-2.0. Hanken Grotesk: SIL Open Font License 1.1.";
 
@@ -117,21 +116,7 @@ impl App {
             "EQ",
         );
 
-        let (hint, action) = match &self.status {
-            Status::NotInstalled => ("Not installed", "Check again"),
-            Status::NotLinked => ("Installed, but not loading Suzu's EQ yet", "Set up"),
-            Status::Linked => ("Loading Suzu's EQ", "Check again"),
-            Status::Error(error) => (error.as_str(), "Check again"),
-        };
-        let width = button_width(ui, action, false);
-        let place = section.row(ui, "Equalizer APO", hint, width);
-        if button_at(ui, place, Kind::Secondary, None, action).clicked() {
-            if self.status == Status::NotLinked {
-                self.dialog = Some(Dialog::Link);
-            } else {
-                self.refresh();
-            }
-        }
+        section.row(ui, "Audio engine", NO_ENGINE, 0.0);
         section.row(
             ui,
             "Exclusive mode",
