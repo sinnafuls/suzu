@@ -11,7 +11,12 @@ publish = false
 
 [workspace.dependencies]
 suzu-core = { path = "crates/suzu-core" }
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+suzu-setup = { path = "crates/suzu-setup" }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts"] }
+rfd = { version = "0.18.0", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+windows = "0.101.0"
 
 # The M1 tests push minutes of audio through the DSP.
 [profile.dev.package.suzu-core]
