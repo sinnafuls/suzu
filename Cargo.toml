@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+suzu-core = { path = "crates/suzu-core" }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+
+# The M1 tests push minutes of audio through the DSP.
+[profile.dev.package.suzu-core]
+opt-level = 2
+
+# No `panic = "abort"`: suzu-apo relies on `catch_unwind`, and Cargo cannot set
+# the panic strategy per package.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
