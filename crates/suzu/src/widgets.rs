@@ -107,6 +107,18 @@ pub fn button(ui: &mut Ui, kind: Kind, label: &str) -> Response {
     button_at(ui, rect, kind, None, label)
 }
 
+/// Small underlined text that opens something.
+pub fn link_at(ui: &mut Ui, rect: Rect, label: &str) -> Response {
+    let response = ui.interact(rect, ui.scope_id().with(("link", label)), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Link, ui.is_enabled(), label));
+    let color = if response.hovered() { TEXT } else { TEXT2 };
+    let drawn = text(ui, rect, Align2::LEFT_CENTER, label, small(), color);
+    ui.painter()
+        .hline(drawn.x_range(), drawn.bottom() - 0.5, line(color));
+    focus_ring(ui, &response, drawn, 2);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 pub fn icon_button_at(ui: &mut Ui, rect: Rect, id: Id, icon: Icon, name: &str) -> Response {
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));

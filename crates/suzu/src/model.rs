@@ -156,6 +156,16 @@ impl Model {
         result
     }
 
+    /// For the tray: selects a profile without writing any, since the window
+    /// may be changing them.
+    pub fn switch_to(&mut self, id: Option<&str>) {
+        if id.is_some_and(|id| !self.profiles.iter().any(|p| p.id == id)) {
+            return;
+        }
+        let device = self.state.device.get_or_insert_default().clone();
+        self.state.devices.entry(device).or_default().profile = id.map(str::to_owned);
+    }
+
     /// The EQ being edited: the draft, or the saved profile, or Flat.
     pub fn current(&self) -> &Eq {
         self.active().map_or(&self.flat, Profile::current)
@@ -292,6 +302,10 @@ impl Model {
 
     pub fn needs_sync(&self) -> bool {
         self.state != self.base || self.sent.as_ref() != Some(&self.outputs())
+    }
+
+    pub fn show_tray_changed(&self) -> bool {
+        self.state.show_tray != self.base.show_tray
     }
 
     /// Takes in what the other process changed, then writes the shared state

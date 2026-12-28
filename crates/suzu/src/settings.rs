@@ -8,7 +8,7 @@ use crate::theme::*;
 use crate::widgets::{Kind, button_at, button_width, switch_at, text};
 use crate::window::NO_ENGINE;
 
-const LICENCES: &str = "Suzu: MIT or Apache-2.0. Hanken Grotesk: SIL Open Font License 1.1.";
+const LICENCES: &str = "Suzu: MIT or Apache-2.0. AutoEq presets: MIT. Hanken Grotesk: SIL OFL 1.1.";
 
 /// Rows in one bordered box.
 struct Section {
@@ -89,6 +89,7 @@ impl App {
                 ui.set_max_width((inner.width() - 16.0).min(640.0));
                 ui.add_space(16.0);
                 self.sound_section(ui);
+                self.tray_section(ui);
                 self.files_section(ui);
                 about_section(ui);
             });
@@ -123,6 +124,23 @@ impl App {
             "Apps that use ASIO or WASAPI exclusive mode bypass the EQ",
             0.0,
         );
+    }
+
+    fn tray_section(&mut self, ui: &mut Ui) {
+        let mut section = Section::new(ui, "Tray", 1);
+        let hint = "Switch profiles from the taskbar, also with this window closed";
+        let place = section.row(ui, "Show tray icon", hint, 32.0);
+        let id = Id::unique("show tray");
+        let show = &mut self.model.state.show_tray;
+        switch_at(ui, place, id, show, "Show tray icon");
+        if self.model.show_tray_changed() {
+            // Written now: the tray looks at the file when it starts.
+            let result = self.model.sync().map(|_| ());
+            self.check("Couldn't save the setting", result);
+            if self.model.state.show_tray {
+                (self.start_tray)(self.model.store());
+            }
+        }
     }
 
     fn files_section(&mut self, ui: &mut Ui) {

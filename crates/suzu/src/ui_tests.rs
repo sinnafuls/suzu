@@ -2,6 +2,7 @@
 //! Controls are found by their accessibility names.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use eframe::egui::{
@@ -14,7 +15,7 @@ use crate::app::{App, Page};
 use crate::dialogs::Dialog;
 use crate::live::{self, DeviceEq};
 use crate::model::{Model, Side};
-use crate::testing::{TempDir, bands, device, preset, preset_text, store_in};
+use crate::testing::{FakeAutoEq, TempDir, bands, device, preset, preset_text, store_in};
 
 struct Window {
     app: App,
@@ -28,6 +29,7 @@ struct Window {
     sent_modifiers: Modifiers,
     mouse: Pos2,
     dir: TempDir,
+    autoeq: FakeAutoEq,
 }
 
 impl Window {
@@ -36,7 +38,8 @@ impl Window {
     }
 
     fn open(dir: TempDir) -> Self {
-        let mut app = App::new(store_in(&dir));
+        let autoeq = FakeAutoEq::start();
+        let mut app = App::new(store_in(&dir), autoeq.client(&dir));
         app.model.set_devices(vec![device("{0}.{dac}", true)]);
         let ctx = Context::default();
         ctx.enable_accesskit();
@@ -51,6 +54,7 @@ impl Window {
             sent_modifiers: Modifiers::NONE,
             mouse: Pos2::ZERO,
             dir,
+            autoeq,
         };
         window.settle();
         window
@@ -113,6 +117,18 @@ impl Window {
         for _ in 0..40 {
             self.frame_after(0.05, vec![]);
         }
+    }
+
+    /// For things that other threads are working on.
+    fn wait_for(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        for _ in 0..500 {
+            self.frame_after(0.05, vec![]);
+            if done(self) {
+                return self.settle();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("waited too long for {what}");
     }
 
     fn at(&self, name: &str) -> Pos2 {
@@ -684,4 +700,139 @@ fn tab_only_stops_at_controls_that_show_it() {
         );
     }
     println!("{stops:?}");
+}
+
+#[test]
+fn the_tray_icon_can_be_turned_off_and_on() {
+    static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let mut window = Window::new();
+    window.app.start_tray = |_| {
+        STARTED.fetch_add(1, Relaxed);
+    };
+    window.click("Settings");
+    window.click("Show tray icon");
+    let (tray, _) = Model::load(store_in(&window.dir));
+    assert!(!tray.state.show_tray, "the tray reads this and ends");
+    assert_eq!(STARTED.load(Relaxed), 0);
+    window.click("Show tray icon");
+    let (tray, _) = Model::load(store_in(&window.dir));
+    assert!(tray.state.show_tray);
+    assert_eq!(STARTED.load(Relaxed), 1);
+}
+
+const KE4: &str = "Kiwi Ears KE4, Jaytiss";
+const WANER: &str = "TANGZU Wan'er 2, Filk";
+
+fn open_finder(window: &mut Window) {
+    window.click("Find an EQ");
+    window.wait_for("the list", |w| w.has(KE4) || w.has(WANER));
+}
+
+#[test]
+fn finding_previewing_and_adding_a_preset() {
+    let mut window = Window::with(bands(1));
+    assert_eq!(window.autoeq.requests.load(Relaxed), 0, "only when opened");
+    open_finder(&mut window);
+    // The search box has the focus already.
+    window.write("wan er");
+    window.settle();
+    assert!(window.has(WANER) && !window.has(KE4));
+
+    let waner = preset("tangzu-waner-2");
+    window.click(WANER);
+    window.wait_for("the preset", |w| w.app.finder.ready());
+    assert_eq!(window.app.model.shown(), &waner);
+    assert_eq!(window.played().bands, waner.bands);
+    assert_eq!(window.eq(), &bands(1), "only a preview");
+    assert_eq!(window.app.model.profiles.len(), 1);
+
+    window.click("Add profile");
+    window.settle();
+    assert!(window.app.page == Page::Eq && !window.app.model.is_previewing());
+    let added = window.app.model.active().unwrap().clone();
+    assert_eq!(
+        (added.iem.as_str(), added.name.as_str()),
+        ("TANGZU Wan'er 2", "AutoEq")
+    );
+    let source = added.source.unwrap();
+    assert_eq!(
+        (source.measurer.as_str(), source.rig.as_deref()),
+        ("Filk", Some("711"))
+    );
+    assert_eq!(source.original, waner);
+    assert_eq!(window.played().bands, waner.bands);
+
+    // The same one again gets a name of its own.
+    open_finder(&mut window);
+    window.write("waner");
+    window.key(Modifiers::NONE, Key::ArrowDown);
+    window.wait_for("the preset", |w| w.app.finder.ready());
+    window.key(Modifiers::NONE, Key::Enter);
+    window.settle();
+    assert_eq!(window.app.model.active().unwrap().name, "AutoEq (Filk)");
+    assert_eq!(window.repaint, Duration::MAX, "nothing keeps drawing");
+}
+
+#[test]
+fn leaving_a_preview_restores_everything() {
+    let mut window = Window::with(bands(1));
+    window.app.model.create("IEM", "Two", bands(2)).unwrap();
+    window.app.model.set_current(bands(4));
+    window.settle();
+    let state = |w: &Window| {
+        let model = &w.app.model;
+        let live = std::fs::read(w.dir.path().join("live/active.toml")).unwrap();
+        (model.profiles.clone(), model.state.clone(), live)
+    };
+    let before = state(&window);
+    let leave: [fn(&mut Window); 3] = [
+        |w| w.click("Cancel"),
+        |w| w.key(Modifiers::NONE, Key::Escape),
+        |w| w.click("Settings"),
+    ];
+    for leave in leave {
+        window.app.page = Page::Eq;
+        open_finder(&mut window);
+        window.click(KE4);
+        window.wait_for("the preset", |w| w.app.finder.ready());
+        assert_ne!(state(&window).2, before.2);
+        leave(&mut window);
+        window.settle();
+        assert!(!window.app.model.is_previewing() && window.app.page != Page::Find);
+        assert!(state(&window) == before);
+        assert_eq!(window.eq(), &bands(4));
+    }
+}
+
+#[test]
+fn the_finder_works_offline() {
+    let mut window = Window::with(bands(1));
+    window.autoeq.offline.store(true, Relaxed);
+    window.click("Find an EQ");
+    window.wait_for("Retry", |w| w.has("Retry"));
+    window.autoeq.offline.store(false, Relaxed);
+    window.click("Retry");
+    window.wait_for("the list", |w| w.has(KE4));
+    window.click(KE4);
+    window.wait_for("the preset", |w| w.app.finder.ready());
+    window.click("Cancel");
+
+    window.autoeq.offline.store(true, Relaxed);
+    open_finder(&mut window);
+    window.click("Refresh");
+    window.settle();
+    window.wait_for("the saved list", |w| w.has(KE4) && w.has("Refresh"));
+    window.click(KE4);
+    window.wait_for("the saved preset", |w| w.app.finder.ready());
+    // One that was never opened fails, and the preview goes with it.
+    window.click(WANER);
+    window.settle();
+    std::thread::sleep(Duration::from_millis(300));
+    window.settle();
+    assert!(!window.app.finder.ready());
+    assert_eq!(window.app.model.shown(), &bands(1));
+    // Back online, clicking it again works.
+    window.autoeq.offline.store(false, Relaxed);
+    window.click(WANER);
+    window.wait_for("the preset", |w| w.app.finder.ready());
 }

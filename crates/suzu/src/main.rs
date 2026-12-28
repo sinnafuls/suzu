@@ -4,6 +4,7 @@
 
 mod app;
 mod dialogs;
+mod find;
 mod graph;
 mod icons;
 mod live;
@@ -16,6 +17,7 @@ mod table;
 #[cfg(test)]
 mod testing;
 mod theme;
+mod tray;
 #[cfg(test)]
 mod ui_tests;
 mod widgets;
@@ -25,12 +27,24 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use eframe::egui;
+use suzu_setup::process::{Instance, show_window};
+
+const WINDOW_TITLE: &str = "Suzu";
+/// The name winit gives its windows.
+const WINDOW_CLASS: &str = "Window Class";
 
 fn main() -> eframe::Result {
     let store = store();
+    if std::env::args_os().any(|argument| argument == "--tray") {
+        tray::run(&store);
+        return Ok(());
+    }
+    let Some(_only) = only_window(&store) else {
+        return Ok(());
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Suzu")
+            .with_title(WINDOW_TITLE)
             .with_decorations(false)
             .with_inner_size([920.0, 600.0])
             .with_min_inner_size([720.0, 480.0]),
@@ -46,12 +60,33 @@ fn main() -> eframe::Result {
                 cc.egui_ctx.set_zoom_factor(zoom);
             }
             theme::apply(&cc.egui_ctx);
-            let mut app = app::App::new(store.clone());
+            let mut app = app::App::new(store.clone(), suzu_autoeq::Client::new(cache()));
             watch(&store, &cc.egui_ctx, &app);
             app.refresh();
+            app.start_tray = tray::start;
+            if app.model.state.show_tray {
+                tray::start(&store);
+            }
             Ok(Box::new(Window(app)))
         }),
     )
+}
+
+/// Two windows would undo each other's edits. Brings the open one forward and
+/// returns `None` if there is one.
+fn only_window(store: &store::Store) -> Option<Option<Instance>> {
+    let name = store.shared_name("window");
+    // One that is just closing or opening has nothing to show for a moment.
+    for _ in 0..30 {
+        match Instance::claim(&name) {
+            Ok(Some(only)) => return Some(Some(only)),
+            Ok(None) if show_window(WINDOW_CLASS, WINDOW_TITLE) => return None,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            // Better a second window than none at all.
+            Err(_) => return Some(None),
+        }
+    }
+    None
 }
 
 /// The user's files, and the one for the audio engine.
@@ -62,6 +97,12 @@ fn store() -> store::Store {
         folder("APPDATA").join("Suzu"),
         folder("ProgramData").join("Suzu").join("active.toml"),
     )
+}
+
+/// Where downloads are kept. Safe to delete at any time.
+fn cache() -> PathBuf {
+    let folder = std::env::var_os("LOCALAPPDATA").map_or_else(PathBuf::new, PathBuf::from);
+    folder.join("Suzu").join("autoeq")
 }
 
 /// Draws once more when the tray has changed something.

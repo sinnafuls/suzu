@@ -12,6 +12,7 @@ pub enum Icon {
     Close,
     Folder,
     Plus,
+    Search,
     Settings,
     Warning,
 }
@@ -25,6 +26,7 @@ impl Icon {
             Self::Close => "M4 4l8 8M12 4l-8 8",
             Self::Folder => "M2 4h4.5L8 5.5h6V13H2z",
             Self::Plus => "M8 3v10M3 8h10",
+            Self::Search => "M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.3 10.3L13.5 13.5",
             Self::Settings => {
                 "M6.8 1.67h2.4l0.4 1.93 1.33 0.73 1.87-0.6 1.2 2.07-1.47 1.33v1.73l1.47 1.33-1.2 2.07-1.87-0.6-1.33 0.73-0.4 1.93h-2.4l-0.4-1.93-1.33-0.73-1.870.6L2 10.2l1.47-1.33v-1.73L2 5.8l1.2-2.07 1.870.6 1.33-0.73zM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"
             }
@@ -159,6 +161,7 @@ mod tests {
             Icon::Close,
             Icon::Folder,
             Icon::Plus,
+            Icon::Search,
             Icon::Settings,
             Icon::Warning,
         ] {

@@ -10,6 +10,7 @@ use eframe::egui::{Context, Event, Id, Key, KeyboardShortcut, Modifiers, Rect, U
 use suzu_core::export;
 
 use crate::dialogs::{Dialog, Import};
+use crate::find::Finder;
 use crate::graph::{GraphState, graph};
 use crate::model::Model;
 use crate::store::{Profile, Store, read_limited};
@@ -34,6 +35,7 @@ const REDO: KeyboardShortcut =
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Eq,
+    Find,
     Settings,
 }
 
@@ -57,6 +59,7 @@ pub struct App {
     pub selected: Option<usize>,
     pub dialog: Option<Dialog>,
     pub toast: Option<Toast>,
+    pub finder: Finder,
     graph: GraphState,
     /// Scroll the table to the selected band.
     reveal: bool,
@@ -70,10 +73,12 @@ pub struct App {
     /// The window, for file dialogs to sit on.
     parent: Option<rfd::FileDialog>,
     started: bool,
+    /// Starts the tray process.
+    pub start_tray: fn(&Store),
 }
 
 impl App {
-    pub fn new(store: Store) -> Self {
+    pub fn new(store: Store, autoeq: suzu_autoeq::Client) -> Self {
         let (model, unreadable) = Model::load(store);
         let mut app = Self {
             model,
@@ -81,6 +86,7 @@ impl App {
             selected: None,
             dialog: None,
             toast: None,
+            finder: Finder::new(autoeq),
             graph: GraphState::default(),
             reveal: false,
             stepped_at: None,
@@ -90,6 +96,7 @@ impl App {
             files: channel(),
             parent: None,
             started: false,
+            start_tray: |_| {},
         };
         if !unreadable.is_empty() {
             app.error(format!(
@@ -133,6 +140,7 @@ impl App {
             return;
         }
         self.receive(&ctx);
+        self.receive_presets(&ctx);
         self.keys(&ctx);
 
         let full = ui.max_rect();
@@ -144,6 +152,10 @@ impl App {
         self.toast(ui, main);
         self.window_edges(ui, full);
         self.dialogs(&ctx);
+        if self.page != Page::Find {
+            // However it was left, no preview may stay behind.
+            self.leave_finder();
+        }
         self.finish(&ctx);
     }
 
@@ -181,7 +193,11 @@ impl App {
         let from_graph = self.selected != before;
         ui.painter()
             .hline(plot.x_range(), plot.bottom() - 0.5, line(BORDER));
-        if self.model.active().is_none() {
+        if self.page == Page::Find {
+            region(ui, body.union(head), "find", |ui| {
+                self.finder_panel(ui, body.union(head));
+            });
+        } else if self.model.active().is_none() {
             region(ui, body.union(head), "flat", |ui| {
                 self.flat_message(ui, body.union(head))
             });
@@ -230,6 +246,7 @@ impl App {
         }
         if let Some(text) = pasted
             && self.dialog.is_none()
+            && self.page != Page::Find
             && !ctx.text_edit_focused()
         {
             // The dialog's text box takes the focus now, and must not get it too.
@@ -249,6 +266,10 @@ impl App {
 
     fn keys(&mut self, ctx: &Context) {
         if self.dialog.is_some() {
+            return;
+        }
+        if self.page == Page::Find {
+            self.finder_keys(ctx);
             return;
         }
         let typing = ctx.text_edit_focused();
@@ -421,6 +442,7 @@ impl App {
             Ok(moved) => {
                 self.failed_syncs = 0;
                 if moved {
+                    self.leave_finder();
                     self.selected = None;
                     ctx.request_repaint();
                 }

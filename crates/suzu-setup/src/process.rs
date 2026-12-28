@@ -15,10 +15,13 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Threading::{
     CreateMutexW, GetCurrentThreadId, INFINITE, ReleaseMutex, WaitForSingleObject,
 };
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, FindWindowExW, GetMessageW, IsIconic, IsWindowVisible, MSG, PM_NOREMOVE,
-    PeekMessageW, PostThreadMessageW, SW_RESTORE, SetForegroundWindow, ShowWindow,
-    TranslateMessage, WM_APP,
+    DispatchMessageW, FindWindowExW, GetMessageW, GetSystemMetrics, IsIconic, IsWindowVisible, MSG,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SM_CXSMICON, SW_RESTORE, SetForegroundWindow,
+    ShowWindow, TranslateMessage, WM_APP,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -89,7 +92,8 @@ impl Instance {
     }
 }
 
-/// Brings a visible window with this exact title and class forward.
+/// Brings a visible window with this exact title and class forward. Returns
+/// whether there is one: Windows may only flash it while the user is typing.
 pub fn show_window(class: &str, title: &str) -> bool {
     let (class, title) = (HSTRING::from(class), HSTRING::from(title));
     let mut last = None;
@@ -98,7 +102,8 @@ pub fn show_window(class: &str, title: &str) -> bool {
     unsafe {
         while let Ok(window) = FindWindowExW(None, last, &class, &title) {
             if IsWindowVisible(window).as_bool() {
-                return bring_forward(window);
+                bring_forward(window);
+                return true;
             }
             last = Some(window);
         }
@@ -108,13 +113,13 @@ pub fn show_window(class: &str, title: &str) -> bool {
 
 /// # Safety
 /// None beyond a window handle that may be stale.
-unsafe fn bring_forward(window: HWND) -> bool {
+unsafe fn bring_forward(window: HWND) {
     // SAFETY: these fail harmlessly for a window that is gone.
     unsafe {
         if IsIconic(window).as_bool() {
             let _ = ShowWindow(window, SW_RESTORE);
         }
-        SetForegroundWindow(window).as_bool()
+        let _ = SetForegroundWindow(window);
     }
 }
 
@@ -144,6 +149,17 @@ pub fn watch(folder: &Path, changed: impl Fn() + Send + 'static) -> io::Result<(
             }
         })?;
     Ok(())
+}
+
+/// Asks Windows not to stretch this process's icon and menu on scaled displays.
+/// Returns how wide a small icon should be. Call it before showing anything.
+pub fn sharp_icons() -> u32 {
+    // SAFETY: neither call takes a pointer. The first fails if it is too late.
+    let size = unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        GetSystemMetrics(SM_CXSMICON)
+    };
+    u32::try_from(size).unwrap_or(0).clamp(16, 256)
 }
 
 /// Wakes [`run_messages`] from any thread.

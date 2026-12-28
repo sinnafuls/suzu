@@ -1,7 +1,10 @@
 //! Shared by the tests.
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use suzu_core::{Band, BandKind, Eq, import};
 use suzu_setup::OutputDevice;
@@ -78,4 +81,73 @@ pub fn model_in(dir: &TempDir) -> Model {
     assert!(unreadable.is_empty());
     model.set_devices(vec![device("dac", true)]);
     model
+}
+
+/// Stands in for AutoEq on this PC, so that tests never go online.
+pub struct FakeAutoEq {
+    pub host: String,
+    pub offline: Arc<AtomicBool>,
+    pub requests: Arc<AtomicU32>,
+}
+
+impl FakeAutoEq {
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fake = Self {
+            host: format!("http://{}", listener.local_addr().unwrap()),
+            offline: Arc::default(),
+            requests: Arc::default(),
+        };
+        let (offline, requests) = (fake.offline.clone(), fake.requests.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                requests.fetch_add(1, Ordering::Relaxed);
+                if offline.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let mut request = Vec::new();
+                let mut buffer = [0; 1024];
+                while !request.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(n) if n > 0 => request.extend_from_slice(&buffer[..n]),
+                        _ => break,
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let body = Self::body(request.split(' ').nth(1).unwrap_or(""));
+                let (status, body) = match body {
+                    Some(body) => ("200 OK", body),
+                    None => ("404 Not Found", String::new()),
+                };
+                let length = body.len();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nETag: \"1\"\r\nConnection: close\r\n\r\n{body}"
+                );
+            }
+        });
+        fake
+    }
+
+    fn body(path: &str) -> Option<String> {
+        if path.ends_with("/INDEX.md") {
+            Some(
+                "- [Kiwi Ears KE4](./Jaytiss/in-ear/KE4) by Jaytiss\n\
+                 - [TANGZU Wan'er 2](./Filk/in-ear/Waner) by Filk on 711\n\
+                 - [TANGZU Wan'er 2](./Gone/in-ear/Gone) by Gone\n"
+                    .into(),
+            )
+        } else if path.ends_with("/KE4%20ParametricEQ.txt") {
+            Some(preset_text("kiwi-ears-ke4"))
+        } else if path.ends_with("/Waner%20ParametricEQ.txt") {
+            Some(preset_text("tangzu-waner-2"))
+        } else {
+            None
+        }
+    }
+
+    pub fn client(&self, dir: &TempDir) -> suzu_autoeq::Client {
+        suzu_autoeq::Client::with_host(dir.path().join("cache"), &self.host, false)
+    }
 }

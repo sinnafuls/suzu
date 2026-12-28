@@ -35,7 +35,15 @@ impl App {
         text(ui, mark, Align2::CENTER_CENTER, "Sn", small(), TEXT);
 
         let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 76.0), rect.max);
-        let list = Rect::from_min_max(top.left_bottom(), pos2(rect.right() - 1.0, foot.top()));
+        let find = Rect::from_min_size(
+            top.left_bottom() + vec2(8.0, 0.0),
+            vec2(rect.width() - 17.0, CONTROL),
+        );
+        self.find_button(ui, find);
+        let list = Rect::from_min_max(
+            pos2(rect.left(), find.bottom() + 8.0),
+            pos2(rect.right() - 1.0, foot.top()),
+        );
         let action = region(ui, list, "profiles", |ui| self.profile_list(ui));
 
         ui.painter()
