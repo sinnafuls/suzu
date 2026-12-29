@@ -2901,7 +2901,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "suzu-apo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "suzu-core",
  "toml",
@@ -2910,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "suzu-autoeq"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "suzu-core",
  "ureq",
@@ -2918,7 +2918,7 @@ dependencies = [
 
 [[package]]
 name = "suzu-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "toml",
@@ -2926,7 +2926,7 @@ dependencies = [
 
 [[package]]
 name = "suzu-eq"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "rfd",
@@ -2940,7 +2940,7 @@ dependencies = [
 
 [[package]]
 name = "suzu-setup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "suzu-apo",
  "suzu-core",
