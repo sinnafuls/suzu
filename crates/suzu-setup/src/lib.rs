@@ -1,6 +1,7 @@
 //! What Suzu asks of Windows. Only `install` can change the system, and only
-//! `suzu-setup` calls it.
+//! `suzu-setup` calls it. `autostart` changes one setting of the user's.
 
+pub mod autostart;
 pub mod backup;
 pub mod install;
 pub mod process;

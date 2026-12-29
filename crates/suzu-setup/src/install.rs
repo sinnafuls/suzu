@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::backup::{self, Before};
+use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
 use crate::registry::{Key, Value};
 use crate::system;
 
@@ -577,7 +579,7 @@ impl Installer<'_> {
             Step::MakeFolder(path) => fs::create_dir(path),
             Step::CopyFile { from, to } => fs::copy(from, to).map(|_| ()),
             Step::WriteFile { to, contents } => fs::write(to, contents),
-            Step::MoveFile { from, to } => fs::rename(from, to),
+            Step::MoveFile { from, to } => patiently(|| fs::rename(from, to)),
             Step::DeleteFile(path) => delete_file(path),
             Step::Tidy(path) => {
                 let _ = delete_file(path);
@@ -608,13 +610,22 @@ fn same_contents(from: &Path, to: &Path) -> io::Result<bool> {
 
 /// The audio service lets go of the DLL a moment after it restarts.
 fn delete_file(path: &Path) -> io::Result<()> {
+    patiently(|| fs::remove_file(path))
+}
+
+/// Tries for five seconds while another program has the file open. A virus
+/// scanner does that with new files.
+fn patiently(mut change: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     for _ in 0..20 {
-        match fs::remove_file(path) {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                std::thread::sleep(Duration::from_millis(250));
-            }
+        match change() {
+            Err(error) if is_in_use(&error) => std::thread::sleep(Duration::from_millis(250)),
             result => return result,
         }
     }
-    fs::remove_file(path)
+    change()
+}
+
+fn is_in_use(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+        || error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32)
 }

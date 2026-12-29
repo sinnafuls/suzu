@@ -6,16 +6,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use suzu_setup::autostart;
 use suzu_setup::install::{self, Link};
 use suzu_setup::process::{self, Instance, Waker};
+use suzu_setup::registry::Key;
 use tray_icon::menu::{
     CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem as Predefined, Submenu,
 };
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
+use crate::app::Autostart;
 use crate::engine::Engine;
 use crate::model::Model;
 use crate::store::Store;
+use crate::tile::draw_icon;
 
 const OPEN: &str = "open";
 const QUIT: &str = "quit";
@@ -137,6 +141,16 @@ pub fn start(store: &Store) {
         launch(&["--tray"]);
     }
 }
+
+/// "Start tray with Windows", for this program and this user.
+pub const AUTOSTART: Autostart = Autostart {
+    is_on: || {
+        std::env::current_exe()
+            .and_then(|exe| autostart::is_on(&Key::current_user(), &exe))
+            .unwrap_or(false)
+    },
+    set: |on| autostart::set(&Key::current_user(), &std::env::current_exe()?, on),
+};
 
 fn launch(arguments: &[&str]) {
     let Ok(exe) = std::env::current_exe() else {
@@ -281,87 +295,6 @@ impl View {
 /// `&` marks a shortcut letter in Windows menus, and a tab a second column.
 fn plain(text: &str) -> String {
     text.replace('&', "&&").replace('\t', " ")
-}
-
-/// "Sn" on a black tile, on a grid of 16.
-const LETTERS: [&[[f32; 2]]; 3] = [
-    &[
-        [7.0, 5.2],
-        [6.2, 4.3],
-        [4.9, 4.0],
-        [3.6, 4.4],
-        [3.1, 5.6],
-        [3.7, 6.9],
-        [5.1, 7.7],
-        [6.6, 8.6],
-        [7.1, 10.0],
-        [6.5, 11.4],
-        [5.0, 12.0],
-        [3.6, 11.6],
-        [2.8, 10.6],
-    ],
-    &[[9.3, 6.6], [9.3, 12.0]],
-    &[
-        [9.3, 8.4],
-        [10.1, 7.0],
-        [11.3, 6.6],
-        [12.5, 7.1],
-        [12.9, 8.3],
-        [12.9, 12.0],
-    ],
-];
-
-fn draw_icon(size: u32, on: bool, warn: bool) -> Vec<u8> {
-    let scale = 16.0 / size as f32;
-    let letters = if on { 243.0 } else { 120.0 };
-    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let at = [(x as f32 + 0.5) * scale, (y as f32 + 0.5) * scale];
-            // How much of the pixel is covered, from the distance to an edge.
-            let cover = |distance: f32| (0.5 - distance / scale).clamp(0.0, 1.0);
-            let mut color = [0.0_f32; 3];
-            let mut mix = |to: [f32; 3], part: f32| {
-                for (c, to) in color.iter_mut().zip(to) {
-                    *c += (to - *c) * part;
-                }
-            };
-            let tile = rounded_box(at, 8.0, 3.0);
-            // A thin edge, to stand out on a black taskbar.
-            mix([62.0, 62.0, 66.0], cover(-tile - 0.8));
-            let stroke = LETTERS
-                .iter()
-                .flat_map(|line| line.windows(2))
-                .map(|ends| to_segment(at, ends[0], ends[1]))
-                .fold(f32::MAX, f32::min);
-            mix([letters; 3], cover(stroke - 0.72));
-            if warn {
-                let dot = distance(at, [13.0, 3.0]);
-                mix([0.0; 3], cover(dot - 3.2));
-                mix([245.0, 177.0, 76.0], cover(dot - 2.2));
-            }
-            pixels.extend(color.map(|c| c.round() as u8));
-            pixels.push((cover(tile) * 255.0).round() as u8);
-        }
-    }
-    pixels
-}
-
-fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
-}
-
-/// Negative inside a box around the middle of the grid.
-fn rounded_box(at: [f32; 2], half: f32, radius: f32) -> f32 {
-    let [x, y] = at.map(|v| (v - 8.0).abs() - half + radius);
-    x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - radius
-}
-
-fn to_segment(at: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let along = (at[0] - a[0]) * dx + (at[1] - a[1]) * dy;
-    let t = (along / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-    distance(at, [a[0] + t * dx, a[1] + t * dy])
 }
 
 #[cfg(test)]

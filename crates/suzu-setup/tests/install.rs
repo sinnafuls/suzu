@@ -692,3 +692,31 @@ fn repair_leaves_other_effects_alone() {
             .contains("already has an effect")
     );
 }
+
+#[test]
+fn repair_waits_for_a_file_that_is_briefly_open() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let pc = Pc::new();
+    pc.install_and_connect();
+    let dll = pc.root.join(r"Suzu\suzu_apo.dll");
+    fs::write(&dll, "older").unwrap();
+    // Shared for reading only, so it cannot be renamed.
+    let open = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&dll)
+        .unwrap();
+    assert_eq!(
+        fs::rename(&dll, dll.with_extension("moved"))
+            .unwrap_err()
+            .raw_os_error(),
+        Some(32)
+    );
+    let scanner = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        drop(open);
+    });
+    assert_eq!(pc.repair(), 1);
+    scanner.join().unwrap();
+    assert_eq!(fs::read(&dll).unwrap(), b"suzu_apo.dll");
+}

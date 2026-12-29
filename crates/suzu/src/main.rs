@@ -19,6 +19,7 @@ mod table;
 #[cfg(test)]
 mod testing;
 mod theme;
+mod tile;
 mod tray;
 #[cfg(test)]
 mod ui_tests;
@@ -47,6 +48,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(WINDOW_TITLE)
+            .with_icon(window_icon())
             .with_decorations(false)
             .with_inner_size([920.0, 600.0])
             .with_min_inner_size([720.0, 480.0]),
@@ -65,6 +67,7 @@ fn main() -> eframe::Result {
             let mut app = app::App::new(store.clone(), suzu_autoeq::Client::new(cache()));
             app.link = suzu_setup::install::link;
             app.run_setup = setup::run;
+            app.autostart = tray::AUTOSTART;
             watch(&store, &cc.egui_ctx, &app);
             app.refresh();
             #[cfg(feature = "dev-tools")]
@@ -89,6 +92,16 @@ fn main() -> eframe::Result {
             Ok(Box::new(Window(app)))
         }),
     )
+}
+
+/// For the taskbar and Alt+Tab.
+fn window_icon() -> egui::IconData {
+    let size = 64;
+    egui::IconData {
+        rgba: tile::draw_app_icon(size),
+        width: size,
+        height: size,
+    }
 }
 
 /// Two windows would undo each other's edits. Brings the open one forward and

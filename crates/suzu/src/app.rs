@@ -57,6 +57,13 @@ enum FileEvent {
     Setup(Job, Outcome),
 }
 
+/// "Start tray with Windows". Changes the user's registry.
+#[derive(Clone, Copy)]
+pub struct Autostart {
+    pub is_on: fn() -> bool,
+    pub set: fn(bool) -> std::io::Result<()>,
+}
+
 pub struct App {
     pub model: Model,
     pub page: Page,
@@ -90,6 +97,9 @@ pub struct App {
     started: bool,
     /// Starts the tray process.
     pub start_tray: fn(&Store),
+    pub autostart: Autostart,
+    /// Whether Windows starts the tray.
+    pub autostarts: bool,
 }
 
 impl App {
@@ -118,6 +128,11 @@ impl App {
             parent: None,
             started: false,
             start_tray: |_| {},
+            autostart: Autostart {
+                is_on: || false,
+                set: |_| Ok(()),
+            },
+            autostarts: false,
         };
         if !unreadable.is_empty() {
             app.error(format!(
@@ -135,6 +150,7 @@ impl App {
             Err(error) => self.error(format!("Couldn't list the outputs: {error}")),
         }
         self.refresh_engine();
+        self.autostarts = (self.autostart.is_on)();
     }
 
     fn refresh_engine(&self) {

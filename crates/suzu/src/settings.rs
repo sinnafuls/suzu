@@ -140,7 +140,7 @@ impl App {
     }
 
     fn tray_section(&mut self, ui: &mut Ui) {
-        let mut section = Section::new(ui, "Tray", 1);
+        let mut section = Section::new(ui, "Tray", 2);
         let hint = "Switch profiles from the taskbar, also with this window closed";
         let place = section.row(ui, "Show tray icon", hint, 32.0);
         let id = Id::unique("show tray");
@@ -154,6 +154,20 @@ impl App {
                 (self.start_tray)(self.model.store());
             }
         }
+
+        let label = "Start tray with Windows";
+        let place = section.row(ui, label, "The EQ works without it", 32.0);
+        let shown = self.model.state.show_tray;
+        ui.add_enabled_ui(shown, |ui| {
+            // Without the icon it would start and end at once.
+            let mut on = shown && self.autostarts;
+            let id = Id::unique("start tray");
+            if switch_at(ui, place, id, &mut on, label).clicked() {
+                let result = (self.autostart.set)(on);
+                self.check("Couldn't change what starts with Windows", result);
+                self.autostarts = (self.autostart.is_on)();
+            }
+        });
     }
 
     fn files_section(&mut self, ui: &mut Ui) {

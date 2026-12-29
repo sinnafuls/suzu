@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::io;
+use std::path::Path;
 use std::process::ExitCode;
 
 use suzu_setup::install::{Installer, Machine, Step};
@@ -93,7 +94,13 @@ fn run(arguments: &[&str], apply: bool) -> io::Result<ExitCode> {
             )?
         }
         ["disconnect"] => installer.plan_disconnect()?,
-        ["uninstall"] => installer.plan_uninstall()?,
+        ["uninstall"] => {
+            let mut steps = installer.plan_uninstall()?;
+            let me = std::env::current_exe()?;
+            // A program that runs cannot be deleted, and it is harmless.
+            steps.retain(|step| !matches!(step, Step::DeleteFile(path) if same_file(path, &me)));
+            steps
+        }
         _ => {
             println!("{HELP}");
             return Ok(ExitCode::from(2));
@@ -118,6 +125,10 @@ fn run(arguments: &[&str], apply: bool) -> io::Result<ExitCode> {
     apply_steps(&installer, arguments[0], &steps)?;
     println!("Done.");
     Ok(ExitCode::SUCCESS)
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// If installing or connecting fails half way, it is undone at once.

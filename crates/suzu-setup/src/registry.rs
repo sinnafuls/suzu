@@ -90,6 +90,10 @@ impl Key {
         Self(HKEY_LOCAL_MACHINE)
     }
 
+    pub fn current_user() -> Self {
+        Self(HKEY_CURRENT_USER)
+    }
+
     /// A registry of its own in one file. No other program sees it, and the
     /// real registry is not involved. For tests.
     pub fn private(file: &std::path::Path) -> io::Result<Self> {

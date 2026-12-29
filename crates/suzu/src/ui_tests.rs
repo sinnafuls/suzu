@@ -728,6 +728,41 @@ fn the_tray_icon_can_be_turned_off_and_on() {
     assert_eq!(STARTED.load(Relaxed), 1);
 }
 
+#[test]
+fn the_tray_can_start_with_windows() {
+    use std::sync::atomic::AtomicBool;
+    static ON: AtomicBool = AtomicBool::new(false);
+    static FAILS: AtomicBool = AtomicBool::new(false);
+    let mut window = Window::new();
+    window.app.autostart = crate::app::Autostart {
+        is_on: || ON.load(Relaxed),
+        set: |on| {
+            if FAILS.load(Relaxed) {
+                return Err(std::io::Error::other("no access"));
+            }
+            ON.store(on, Relaxed);
+            Ok(())
+        },
+    };
+    window.click("Settings");
+    assert!(!window.app.autostarts, "off unless asked");
+    window.click("Start tray with Windows");
+    assert!(ON.load(Relaxed) && window.app.autostarts);
+    window.click("Start tray with Windows");
+    assert!(!ON.load(Relaxed) && !window.app.autostarts);
+
+    FAILS.store(true, Relaxed);
+    window.click("Start tray with Windows");
+    assert!(!window.app.autostarts, "it shows what is true");
+    window.settle();
+    assert!(window.texts.iter().any(|t| t.contains("no access")));
+    FAILS.store(false, Relaxed);
+
+    window.click("Show tray icon");
+    window.click("Start tray with Windows");
+    assert!(!ON.load(Relaxed), "nothing to start without the icon");
+}
+
 const KE4: &str = "Kiwi Ears KE4, Jaytiss";
 const WANER: &str = "TANGZU Wan'er 2, Filk on 711";
 
