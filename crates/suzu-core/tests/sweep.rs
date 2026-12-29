@@ -1,4 +1,4 @@
-//! M1 check: play a sine sweep through the real processor and compare what
+//! Play a sine sweep through the real processor and compare what
 //! comes out with the calculated curve.
 
 mod common;
@@ -134,7 +134,7 @@ fn sweep_192000() {
     check(192_000.0);
 }
 
-/// The first M1 check, measured with steady tones instead of calculated.
+/// The gains from `response.rs`, measured with steady tones instead of calculated.
 #[test]
 fn measured_gain_at_fc() {
     let rate = 48_000.0;

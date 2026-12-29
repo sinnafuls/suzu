@@ -34,7 +34,16 @@ Nothing changes until you press **Install** in Settings and answer Windows' ques
 
 "Start tray with Windows" is off. Turning it on adds one value to your own `Run` key.
 
-The exact keys and values are in [docs/m4-changes.md](docs/m4-changes.md).
+The exact keys, all under `HKEY_LOCAL_MACHINE\SOFTWARE`:
+
+| Key | What Suzu writes |
+|---|---|
+| `Classes\CLSID\{E84FD9D9-D2BB-4827-B46B-E60ADD7E5A2E}` | The engine's COM class, a new key |
+| `Classes\AudioEngine\AudioProcessingObjects\{E84FD9D9-D2BB-4827-B46B-E60ADD7E5A2E}` | The engine in Windows' list of audio effects, a new key |
+| `Microsoft\Windows\CurrentVersion\Audio` | `DisableProtectedAudioDG` = 1 |
+| `Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\<output>\FxProperties` | `{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6` = the engine's ID |
+
+`suzu-setup.exe repair <output>` prints every change without making it, unless you add `--apply`.
 
 ### If there is no sound
 
@@ -61,7 +70,7 @@ It takes the engine out without needing Suzu itself.
 
 ## Install
 
-`suzu-0.1.0-setup.exe` puts the app in `C:\Program Files\Suzu\App` and a shortcut in the Start menu. It changes nothing about your sound: that starts with **Install** in Suzu's Settings. Windows warns about an unknown publisher, because Suzu is not signed.
+Download the setup from [Releases](https://github.com/sinnafuls/suzu/releases/latest). It puts the app in `C:\Program Files\Suzu\App` and a shortcut in the Start menu. It changes nothing about your sound: that starts with **Install** in Suzu's Settings. Windows warns about an unknown publisher, because Suzu is not signed.
 
 Removing Suzu in Windows' settings takes the audio engine out first. Your profiles stay.
 

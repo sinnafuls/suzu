@@ -35,5 +35,5 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
 
 $setup = Join-Path $out "suzu-$version-setup.exe"
 $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText("$setup.sha256", "$hash  suzu-$version-setup.exe`n")
+[IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS.txt'), "$hash  suzu-$version-setup.exe`n")
 '{0:N0} bytes  {1}' -f (Get-Item -LiteralPath $setup).Length, $setup

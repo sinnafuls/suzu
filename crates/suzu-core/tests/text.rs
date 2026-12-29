@@ -1,4 +1,4 @@
-//! M1 checks: round trips and fuzzing.
+//! Round trips and fuzzing.
 
 mod common;
 

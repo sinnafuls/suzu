@@ -1,4 +1,4 @@
-//! M1 check: calculated gains, and auto preamp.
+//! Calculated gains, and auto preamp.
 
 mod common;
 
