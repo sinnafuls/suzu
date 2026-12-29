@@ -1,21 +1,57 @@
-<p align="center"><img src="assets/suzu.ico" alt="" width="96"></p>
+<p align="center">
+  <img src="assets/suzu.ico" alt="" width="96">
+</p>
+
 <h1 align="center">Suzu</h1>
-<p align="center"><strong>Tuned in tin.</strong><br>A small system-wide parametric EQ for Windows 11, made for IEMs on a USB DAC.</p>
 
-Suzu changes the sound of everything that plays on one output. It has its own audio engine, so it needs no other EQ software.
+<p align="center">
+  <strong>Tuned in tin.</strong><br>
+  A small system-wide parametric EQ for Windows 11, made for IEMs on a USB DAC.
+</p>
 
-- Up to 20 bands: peak, low shelf and high shelf. Drag them on the graph or type in the table.
-- Automatic preamp, so that boosts cannot clip.
-- Profiles grouped by IEM. Each output remembers its last one.
-- **Find an EQ** (Ctrl+K): search [AutoEq](https://github.com/jaakkopasanen/AutoEq)'s measurements, hear one, and add it.
-- Compare your changes with the saved profile at the same loudness.
-- Import and export of AutoEq and Equalizer APO text files.
-- A tray icon for switching profiles.
+<p align="center">
+  <a href="https://github.com/sinnafuls/suzu/actions/workflows/ci.yml"><img src="https://github.com/sinnafuls/suzu/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Windows-11-c8c8cc?style=flat&colorA=222222" alt="Windows 11">
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-DEA584?style=flat&colorA=222222&logo=rust&logoColor=white" alt="Rust"></a>
+  <a href="#licence"><img src="https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-3FB950?style=flat&colorA=222222" alt="Licence: MIT or Apache-2.0"></a>
+</p>
 
-The EQ runs inside Windows Audio. It keeps working with the window and the tray icon closed.
+<p align="center">
+  <a href="#download">Download</a> ·
+  <a href="#what-this-changes-on-your-system">What it changes</a> ·
+  <a href="#if-there-is-no-sound">No sound?</a> ·
+  <a href="#build">Build</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
+
+---
+
+Suzu changes the sound of everything that plays on one output. It has its own audio engine, so it needs no other EQ
+software. The engine runs inside Windows Audio and keeps working with the window and the tray icon closed.
 
 > [!NOTE]
 > Suzu is new, and has only been used on one PC, with one DAC. It has not been tested on a fresh Windows 11.
+
+## Download
+
+Get the setup from [Releases](https://github.com/sinnafuls/suzu/releases). It needs Windows 11 (x64). The programs have
+no code-signing certificate, so Windows may warn about an unknown publisher.
+
+It puts the app in `C:\Program Files\Suzu\App` and a shortcut in the Start menu. It changes nothing about your sound:
+that starts with **Install** in Suzu's Settings. Removing Suzu in Windows' settings takes the audio engine out first.
+Your profiles stay.
+
+## At a glance
+
+| | |
+|---|---|
+| **Bands** | Up to 20: peak, low shelf and high shelf. Drag them on the graph or type in the table. |
+| **Automatic preamp** | Lowers the volume just enough that boosts cannot clip. |
+| **Profiles** | Grouped by IEM. Each output remembers its last one. |
+| **Find an EQ** | Ctrl+K searches [AutoEq](https://github.com/jaakkopasanen/AutoEq)'s measurements. Hear one, then add it. |
+| **Compare** | Your changes against the saved profile, at the same loudness. |
+| **Import and export** | AutoEq and Equalizer APO text files. |
+| **Tray icon** | Switches profiles without opening the window. |
 
 ## What this changes on your system
 
@@ -68,24 +104,35 @@ It takes the engine out without needing Suzu itself.
 | The EQ that plays now | `%ProgramData%\Suzu` |
 | Downloaded presets, safe to delete | `%LOCALAPPDATA%\Suzu` |
 
-## Install
-
-Download the setup from [Releases](https://github.com/sinnafuls/suzu/releases/latest). It puts the app in `C:\Program Files\Suzu\App` and a shortcut in the Start menu. It changes nothing about your sound: that starts with **Install** in Suzu's Settings. Windows warns about an unknown publisher, because Suzu is not signed.
-
-Removing Suzu in Windows' settings takes the audio engine out first. Your profiles stay.
-
 ## Build
 
-Needs Windows 11 (x64) and [Rust](https://rustup.rs) with the MSVC tools.
+You need Windows 11 (x64), [Rust](https://rustup.rs) 1.95 or later, and the Visual Studio C++ build tools.
 
 ```powershell
-cargo build --release
+git clone https://github.com/sinnafuls/suzu.git
+cd suzu
+cargo build --release --workspace
+.\target\release\suzu.exe
 ```
 
-`suzu.exe`, `suzu-setup.exe` and `suzu_apo.dll` in `target\release` must stay together. `cargo test --workspace` never touches the real registry or audio service.
+`suzu.exe`, `suzu-setup.exe` and `suzu_apo.dll` in `target\release` must stay together. `packaging\package.ps1` builds the
+installer with [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7.
 
-`packaging\package.ps1` builds the installer with [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7. After changing a dependency, run `packaging\licences.ps1`.
+## Contributing
+
+Bug reports and pull requests are welcome in [issues](https://github.com/sinnafuls/suzu/issues) and
+[pull requests](https://github.com/sinnafuls/suzu/pulls). The tests never touch the real registry or audio service.
+Before you open a pull request, run:
+
+```powershell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+After changing a dependency, run `packaging\licences.ps1` too.
 
 ## Licence
 
-MIT or Apache-2.0, as you prefer: [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE). The licences of what is built in are in [THIRD-PARTY.txt](THIRD-PARTY.txt).
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you prefer. The licences of what is built in are in
+[THIRD-PARTY.txt](THIRD-PARTY.txt). Thanks to [Jaakko Pasanen](https://github.com/jaakkopasanen) for AutoEq.
