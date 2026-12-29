@@ -7,6 +7,7 @@ use suzu_core::Eq;
 
 use crate::app::App;
 use crate::model::{is_empty, names_for_import};
+use crate::setup::Job;
 use crate::store::Profile;
 use crate::theme::*;
 use crate::widgets::{Kind, button, labelled_field};
@@ -31,6 +32,8 @@ pub enum Dialog {
     Import(Import),
     /// Its state is in `App::finder`, as downloads end in there.
     Find,
+    Setup(Job),
+    SetupFailed(Job, String),
 }
 
 impl Import {
@@ -98,12 +101,15 @@ impl App {
                 ui.set_width(380.0);
                 ui.spacing_mut().item_spacing.y = 12.0;
                 let iems = self.model.iems();
+                let output = self.model.device_name();
                 match &mut dialog {
                     Dialog::New(names) => names_dialog(ui, "New profile", "Create", names, &iems),
                     Dialog::Edit(_, names) => {
                         names_dialog(ui, "Edit profile", "Save", names, &iems)
                     }
                     Dialog::Import(import) => import_dialog(ui, import, &iems),
+                    Dialog::Setup(job) => setup_dialog(ui, *job, output),
+                    Dialog::SetupFailed(job, why) => setup_failed(ui, *job, why),
                     Dialog::Find => Answer::Cancel,
                 }
             });
@@ -115,11 +121,11 @@ impl App {
         match answer {
             Answer::Open => self.dialog = Some(dialog),
             Answer::Cancel => {}
-            Answer::Accept => self.accept(dialog),
+            Answer::Accept => self.accept(ctx, dialog),
         }
     }
 
-    fn accept(&mut self, dialog: Dialog) {
+    fn accept(&mut self, ctx: &Context, dialog: Dialog) {
         match dialog {
             Dialog::New(names) => {
                 self.selected = None;
@@ -131,6 +137,7 @@ impl App {
                 let result = self.model.rename(&id, &names.iem, &names.name);
                 self.check("Couldn't save the profile", result);
             }
+            Dialog::Setup(job) | Dialog::SetupFailed(job, _) => self.set_up(ctx, job),
             Dialog::Find => {}
             Dialog::Import(Import { names, import }) => {
                 self.selected = None;
@@ -178,6 +185,48 @@ fn names_dialog(
     title(ui, heading);
     name_fields(ui, names, iems);
     buttons(ui, accept, !names.name.trim().is_empty())
+}
+
+fn setup_dialog(ui: &mut Ui, job: Job, output: &str) -> Answer {
+    let (heading, words): (String, &[&str]) = match job {
+        Job::Install => (
+            format!("Install on {output}?"),
+            &[
+                "Windows only loads signed audio effects, and Suzu isn't signed. So this turns \
+                 that protection off for the whole PC. Some apps may then refuse to play \
+                 protected music or video. Uninstalling turns it back on.",
+                "Suzu backs up the settings it changes. All sound stops for a few seconds.",
+            ],
+        ),
+        Job::Repair => (
+            format!("Repair on {output}?"),
+            &[
+                "This puts back what Windows or a driver has changed, so that the EQ is heard \
+                 again. That includes audio enhancements for this output, and turning off the \
+                 protection against unsigned effects for the whole PC.",
+                "All sound stops for a few seconds.",
+            ],
+        ),
+        Job::Uninstall => (
+            "Uninstall the audio engine?".into(),
+            &[
+                "It is taken out of every output, and Windows' audio settings go back to what \
+                 they were. Your profiles stay, but no EQ is heard. That can be louder.",
+                "All sound stops for a few seconds.",
+            ],
+        ),
+    };
+    title(ui, &heading);
+    for words in words {
+        note(ui, words, TEXT2);
+    }
+    buttons(ui, job.name(), true)
+}
+
+fn setup_failed(ui: &mut Ui, job: Job, why: &str) -> Answer {
+    title(ui, &format!("{} didn't work", job.name()));
+    code(ui, why);
+    buttons(ui, "Try again", true)
 }
 
 fn name_fields(ui: &mut Ui, names: &mut Names, iems: &[String]) {

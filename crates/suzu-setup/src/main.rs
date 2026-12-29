@@ -14,6 +14,7 @@ const HELP: &str = "\
 suzu-setup devices                      list the outputs
 suzu-setup install <output> [--apply]   copy and register the engine; no output uses it yet
 suzu-setup connect <output> [--apply]   make an output use the engine
+suzu-setup repair <output> [--apply]    install and connect, or mend what is broken of that
 suzu-setup disconnect [--apply]         take the engine out of every output
 suzu-setup uninstall [--apply]          take everything out, except the backups
 suzu-setup compare                      compare the registry with the backups
@@ -32,6 +33,10 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) => {
             eprintln!("Stopped: {error}");
+            if apply && system::is_elevated() {
+                // For the app, which cannot see the output of an elevated process.
+                let _ = system::write_log(&error.to_string());
+            }
             ExitCode::FAILURE
         }
     }
@@ -79,6 +84,14 @@ fn run(arguments: &[&str], apply: bool) -> io::Result<ExitCode> {
             println!("Only works after install.");
             installer.preview_connect(&find_output(output)?)?
         }
+        ["repair", output] => {
+            let setup = std::env::current_exe()?;
+            installer.plan_repair(
+                &find_output(output)?,
+                &setup.with_file_name("suzu_apo.dll"),
+                &setup,
+            )?
+        }
         ["disconnect"] => installer.plan_disconnect()?,
         ["uninstall"] => installer.plan_uninstall()?,
         _ => {
@@ -114,7 +127,7 @@ fn apply_steps(installer: &Installer, job: &str, steps: &[Step]) -> io::Result<(
         return Ok(());
     };
     let undo = match job {
-        "install" => installer.plan_uninstall(),
+        "install" | "repair" => installer.plan_uninstall(),
         "connect" => installer.plan_disconnect(),
         _ => return Err(error),
     };

@@ -4,12 +4,15 @@ use suzu_core::EngineStatus;
 use suzu_setup::install::Link;
 use suzu_setup::process;
 
+use crate::setup::Job;
 use crate::store::Store;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Engine {
     /// This output does not use it.
     Missing,
+    /// This output used it, until Windows or a driver reset its settings.
+    Reset,
     /// Windows refuses to load it.
     Protected,
     /// Windows leaves out all effects on this output.
@@ -27,6 +30,7 @@ impl Engine {
         };
         match link(output) {
             Link::Missing => return Self::Missing,
+            Link::Reset => return Self::Reset,
             Link::Protected => return Self::Protected,
             Link::EffectsOff => return Self::EffectsOff,
             Link::Connected => {}
@@ -45,6 +49,7 @@ impl Engine {
             Self::Missing => {
                 "Not installed on this output. Changes are saved, but not heard.".into()
             }
+            Self::Reset => "Windows or a driver has reset this output's settings".into(),
             Self::Protected => {
                 "Windows' audio protection is on again, so the engine can't load".into()
             }
@@ -63,11 +68,20 @@ impl Engine {
         }
     }
 
+    /// What Settings offers to do about it.
+    pub fn job(&self) -> Job {
+        match self {
+            Self::Missing => Job::Install,
+            Self::Reset | Self::Protected | Self::EffectsOff => Job::Repair,
+            Self::Ready | Self::Running(_) => Job::Uninstall,
+        }
+    }
+
     /// Why the EQ is not heard, if it is not.
     pub fn problem(&self) -> Option<&'static str> {
         match self {
             Self::Missing => Some("Not installed"),
-            Self::Protected => Some("Needs repair"),
+            Self::Reset | Self::Protected => Some("Needs repair"),
             Self::EffectsOff => Some("Blocked by Windows"),
             Self::Running(status) if status.error.is_some() => Some("Can't read the EQ"),
             Self::Ready | Self::Running(_) => None,
@@ -99,6 +113,7 @@ mod tests {
 
         // An old file means nothing once Windows no longer loads the engine.
         assert_eq!(read(|_| Link::Missing), Engine::Missing);
+        assert_eq!(read(|_| Link::Reset), Engine::Reset);
         assert_eq!(read(|_| Link::Protected), Engine::Protected);
         assert_eq!(read(|_| Link::EffectsOff), Engine::EffectsOff);
         assert_eq!(read(|_| Link::Missing).problem(), Some("Not installed"));

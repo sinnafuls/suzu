@@ -15,6 +15,7 @@ use crate::engine::Engine;
 use crate::find::Finder;
 use crate::graph::{GraphState, graph};
 use crate::model::Model;
+use crate::setup::{Job, Outcome};
 use crate::store::{Profile, Store, read_limited};
 use crate::table;
 use crate::theme::*;
@@ -49,10 +50,11 @@ pub struct Toast {
     pub until: f64,
 }
 
-/// Results from file dialogs, which run on their own thread.
+/// Results from file dialogs and the installer, which run on their own threads.
 enum FileEvent {
     Chosen(PathBuf),
     Failed(String),
+    Setup(Job, Outcome),
 }
 
 pub struct App {
@@ -76,6 +78,10 @@ pub struct App {
     pub engine_changed: Arc<AtomicBool>,
     /// Asks Windows whether the engine can work on an output.
     pub link: fn(&str) -> Link,
+    /// Installs, repairs or uninstalls. Changes the PC.
+    pub run_setup: fn(Job, &str) -> Outcome,
+    /// That runs now.
+    pub setting_up: bool,
     synced_at: f64,
     failed_syncs: u32,
     files: (Sender<FileEvent>, Receiver<FileEvent>),
@@ -104,6 +110,8 @@ impl App {
             engine_of: None,
             engine_changed: Arc::default(),
             link: |_| Link::Missing,
+            run_setup: |_, _| Outcome::Failed("There is no installer.".into()),
+            setting_up: false,
             synced_at: f64::NEG_INFINITY,
             failed_syncs: 0,
             files: channel(),
@@ -126,7 +134,26 @@ impl App {
             Ok(devices) => self.model.set_devices(devices),
             Err(error) => self.error(format!("Couldn't list the outputs: {error}")),
         }
+        self.refresh_engine();
+    }
+
+    fn refresh_engine(&self) {
         self.engine_changed.store(true, Ordering::Relaxed);
+    }
+
+    /// Starts the installer for the chosen output. Windows asks the user first.
+    pub fn set_up(&mut self, ctx: &Context, job: Job) {
+        let Some(output) = self.model.state.device.clone() else {
+            return;
+        };
+        if std::mem::replace(&mut self.setting_up, true) {
+            return;
+        }
+        let (run, sender, ctx) = (self.run_setup, self.files.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = sender.send(FileEvent::Setup(job, run(job, &output)));
+            ctx.request_repaint();
+        });
     }
 
     fn look_at_engine(&mut self) {
@@ -252,6 +279,13 @@ impl App {
                     Err(error) => self.error(format!("Couldn't open the file: {error}")),
                 },
                 FileEvent::Failed(text) => self.error(text),
+                FileEvent::Setup(job, outcome) => {
+                    self.setting_up = false;
+                    self.refresh_engine();
+                    if let Outcome::Failed(why) = outcome {
+                        self.dialog = Some(Dialog::SetupFailed(job, why));
+                    }
+                }
             }
         }
         let (focused, pasted) = ctx.input(|input| {

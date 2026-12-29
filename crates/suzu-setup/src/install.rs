@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::backup::{self, Before};
 use crate::registry::{Key, Value};
+use crate::system;
 
 pub const CLSID: &str = "{E84FD9D9-D2BB-4827-B46B-E60ADD7E5A2E}";
 const NAME: &str = "Suzu EQ";
@@ -33,7 +34,11 @@ const DEFAULT_MODE: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
 /// Windows sets this after an effect has failed to load ten times.
 const EFFECTS_OFF: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
 
+const ENHANCEMENTS: &str = "audio enhancements are turned off for this output in Windows' settings";
+
 const DLL: &str = "suzu_apo.dll";
+/// The DLL that was in use before a newer one took its place.
+const OLD_DLL: &str = "suzu_apo.old.dll";
 const SETUP: &str = "suzu-setup.exe";
 const RECOVER: &str = "recover.ps1";
 pub const RECOVER_SCRIPT: &str = include_str!("../recover.ps1");
@@ -51,7 +56,14 @@ pub enum Step {
         to: PathBuf,
         contents: Vec<u8>,
     },
+    /// Works on a DLL that is in use too, unlike writing to it.
+    MoveFile {
+        from: PathBuf,
+        to: PathBuf,
+    },
     DeleteFile(PathBuf),
+    /// The same, but it does not matter if that fails.
+    Tidy(PathBuf),
     CreateKey(String),
     DeleteKey(String),
     SetValue {
@@ -89,7 +101,10 @@ impl fmt::Display for Step {
             Self::WriteFile { to, contents } => {
                 write!(f, "write {} ({} bytes)", to.display(), contents.len())
             }
-            Self::DeleteFile(path) => write!(f, "delete {}", path.display()),
+            Self::MoveFile { from, to } => {
+                write!(f, "rename {}\n      to {}", from.display(), to.display())
+            }
+            Self::DeleteFile(path) | Self::Tidy(path) => write!(f, "delete {}", path.display()),
             Self::CreateKey(key) => write!(f, "create the key HKLM\\{key}"),
             Self::DeleteKey(key) => write!(f, "delete the key HKLM\\{key}"),
             Self::SetValue { key, name, to, was } => {
@@ -156,6 +171,8 @@ pub fn output_key(id: &str) -> io::Result<&str> {
 pub enum Link {
     /// The output does not use the engine, or the engine is not installed.
     Missing,
+    /// The output did use it, until Windows or a driver reset its settings.
+    Reset,
     /// Windows only loads signed effects, and the engine is not signed.
     Protected,
     /// Audio enhancements are turned off for the output.
@@ -166,17 +183,31 @@ pub enum Link {
 /// Looks at this PC's settings for an output, without changing anything. What
 /// cannot be read counts as missing.
 pub fn link(id: &str) -> Link {
-    link_in(&Key::local_machine(), id).unwrap_or(Link::Missing)
+    let look = || {
+        link_in(
+            &Key::local_machine(),
+            &system::program_files()?.join("Suzu"),
+            id,
+        )
+    };
+    look().unwrap_or(Link::Missing)
 }
 
-pub fn link_in(hive: &Key, id: &str) -> io::Result<Link> {
+/// `folder` is where the engine is installed.
+pub fn link_in(hive: &Key, folder: &Path, id: &str) -> io::Result<Link> {
     let guid = output_key(id)?;
     let effects = effects_key(guid);
-    if !is_ours(hive.get(&effects, MODE_EFFECT)?.as_ref())
-        || !hive.exists(&format!(r"{CLASS}\InprocServer32"))?
-        || !hive.exists(EFFECT)?
-    {
-        return Ok(Link::Missing);
+    let bound = is_ours(hive.get(&effects, MODE_EFFECT)?.as_ref());
+    let registered = hive.exists(&format!(r"{CLASS}\InprocServer32"))? && hive.exists(EFFECT)?;
+    let whole = registered && folder.join(DLL).is_file();
+    if !bound || !whole {
+        // Uninstalling takes both of these away, but keeps the backup.
+        let before = bound || registered;
+        return Ok(if before && backup_file(folder, guid).is_file() {
+            Link::Reset
+        } else {
+            Link::Missing
+        });
     }
     let number = |value: Option<Value>| value.and_then(|v| v.as_dword()).unwrap_or(0);
     if number(hive.get(AUDIO, UNSIGNED)?) != 1 {
@@ -186,6 +217,10 @@ pub fn link_in(hive: &Key, id: &str) -> io::Result<Link> {
         return Ok(Link::EffectsOff);
     }
     Ok(Link::Connected)
+}
+
+fn backup_file(folder: &Path, name: &str) -> PathBuf {
+    folder.join("backup").join(format!("{name}.reg"))
 }
 
 fn effects_key(guid: &str) -> String {
@@ -209,7 +244,7 @@ fn effects_off(hive: &Key, guid: &str) -> io::Result<bool> {
 
 impl Installer<'_> {
     fn backup_file(&self, name: &str) -> PathBuf {
-        self.folder.join("backup").join(format!("{name}.reg"))
+        backup_file(&self.folder, name)
     }
 
     fn read_backup(&self, name: &str) -> io::Result<Option<String>> {
@@ -234,7 +269,18 @@ impl Installer<'_> {
     pub fn plan_install(&self, id: &str, dll: &Path, setup: &Path) -> io::Result<Vec<Step>> {
         let guid = output_key(id)?;
         self.check_output(guid)?;
-        let mut steps = vec![Step::RestorePoint];
+        if effects_off(self.hive, guid)? {
+            return stop(ENHANCEMENTS);
+        }
+        self.install_steps(guid, dll, setup)
+    }
+
+    fn install_steps(&self, guid: &str, dll: &Path, setup: &Path) -> io::Result<Vec<Step>> {
+        let mut steps = Vec::new();
+        // With both backups there, Suzu has been here before.
+        if self.read_backup(guid)?.is_none() || self.read_backup("Audio")?.is_none() {
+            steps.push(Step::RestorePoint);
+        }
         for folder in [self.folder.clone(), self.folder.join("backup")] {
             if !folder.is_dir() {
                 steps.push(Step::MakeFolder(folder));
@@ -260,15 +306,29 @@ impl Installer<'_> {
             if !from.is_file() {
                 return stop(format!("{} is missing", from.display()));
             }
+            let to = self.folder.join(name);
+            if same_contents(from, &to)? {
+                continue;
+            }
+            // Windows Audio may have the old one open.
+            if name == DLL && to.exists() {
+                steps.push(Step::MoveFile {
+                    from: to.clone(),
+                    to: self.folder.join(OLD_DLL),
+                });
+            }
             steps.push(Step::CopyFile {
                 from: from.into(),
-                to: self.folder.join(name),
+                to,
             });
         }
-        steps.push(Step::WriteFile {
-            to: self.folder.join(RECOVER),
-            contents: RECOVER_SCRIPT.into(),
-        });
+        let to = self.folder.join(RECOVER);
+        if !fs::read(&to).is_ok_and(|now| now == RECOVER_SCRIPT.as_bytes()) {
+            steps.push(Step::WriteFile {
+                to,
+                contents: RECOVER_SCRIPT.into(),
+            });
+        }
 
         let server = format!(r"{CLASS}\InprocServer32");
         let dll = self.folder.join(DLL);
@@ -308,6 +368,38 @@ impl Installer<'_> {
         Ok(steps)
     }
 
+    /// Installs and connects in one go, and mends whatever part of that is
+    /// broken. Changes nothing that is as it should be.
+    pub fn plan_repair(&self, id: &str, dll: &Path, setup: &Path) -> io::Result<Vec<Step>> {
+        let guid = output_key(id)?;
+        self.check_output(guid)?;
+        let mut steps = self.install_steps(guid, dll, setup)?;
+        for key in [effects_key(guid), format!(r"{OUTPUTS}\{guid}\Properties")] {
+            let off = self.hive.get(&key, EFFECTS_OFF)?.and_then(|v| v.as_dword());
+            if off.is_some_and(|off| off != 0) {
+                steps.extend(self.set(&key, EFFECTS_OFF, Value::dword(0))?);
+            }
+        }
+        steps.extend(self.connect_steps(guid)?);
+        let needs_restart =
+            |step: &Step| !matches!(step, Step::WriteFile { .. } | Step::MakeFolder(_));
+        if steps.iter().any(needs_restart) {
+            steps.push(Step::RestartAudio);
+        }
+        let old = self.folder.join(OLD_DLL);
+        if old.exists() || steps.iter().any(|s| matches!(s, Step::MoveFile { .. })) {
+            steps.push(Step::Tidy(old));
+        }
+        Ok(steps)
+    }
+
+    fn connect_steps(&self, guid: &str) -> io::Result<Vec<Step>> {
+        let mut steps = Vec::new();
+        steps.extend(self.set(AUDIO, UNSIGNED, Value::dword(1))?);
+        steps.extend(self.set(&effects_key(guid), MODE_EFFECT, Value::string(CLSID))?);
+        Ok(steps)
+    }
+
     /// Makes one output use the engine. This is what can stop sound.
     pub fn plan_connect(&self, id: &str) -> io::Result<Vec<Step>> {
         let steps = self.preview_connect(id)?;
@@ -329,9 +421,10 @@ impl Installer<'_> {
     pub fn preview_connect(&self, id: &str) -> io::Result<Vec<Step>> {
         let guid = output_key(id)?;
         self.check_output(guid)?;
-        let mut steps = Vec::new();
-        steps.extend(self.set(AUDIO, UNSIGNED, Value::dword(1))?);
-        steps.extend(self.set(&effects_key(guid), MODE_EFFECT, Value::string(CLSID))?);
+        if effects_off(self.hive, guid)? {
+            return stop(ENHANCEMENTS);
+        }
+        let mut steps = self.connect_steps(guid)?;
         if !steps.is_empty() {
             steps.push(Step::RestartAudio);
         }
@@ -366,9 +459,6 @@ impl Installer<'_> {
             .any(|mode| mode.eq_ignore_ascii_case(DEFAULT_MODE))
         {
             return stop("this output does not allow mode effects for normal sound");
-        }
-        if effects_off(self.hive, guid)? {
-            return stop("audio enhancements are turned off for this output in Windows' settings");
         }
         Ok(())
     }
@@ -431,7 +521,7 @@ impl Installer<'_> {
                 steps.push(Step::DeleteKey(key.into()));
             }
         }
-        for name in [DLL, RECOVER, SETUP] {
+        for name in [DLL, OLD_DLL, RECOVER, SETUP] {
             let path = self.folder.join(name);
             if path.exists() {
                 steps.push(Step::DeleteFile(path));
@@ -487,7 +577,12 @@ impl Installer<'_> {
             Step::MakeFolder(path) => fs::create_dir(path),
             Step::CopyFile { from, to } => fs::copy(from, to).map(|_| ()),
             Step::WriteFile { to, contents } => fs::write(to, contents),
+            Step::MoveFile { from, to } => fs::rename(from, to),
             Step::DeleteFile(path) => delete_file(path),
+            Step::Tidy(path) => {
+                let _ = delete_file(path);
+                Ok(())
+            }
             Step::CreateKey(key) => self.hive.create(key),
             Step::DeleteKey(key) => self.hive.delete_key(key),
             Step::SetValue { key, name, to, .. } => {
@@ -500,6 +595,14 @@ impl Installer<'_> {
             }
             Step::DeleteValue { key, name, .. } => self.hive.delete_value(key, name),
         }
+    }
+}
+
+fn same_contents(from: &Path, to: &Path) -> io::Result<bool> {
+    match fs::read(to) {
+        Ok(now) => Ok(now == fs::read(from)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

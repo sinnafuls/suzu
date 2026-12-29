@@ -1,19 +1,23 @@
 //! Restarting Windows Audio, and other things that are not the registry.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_MORE_DATA, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Services::*;
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::Win32::UI::Shell::{
-    FOLDERID_ProgramFiles, FOLDERID_System, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken, WaitForSingleObject,
 };
-use windows::core::{GUID, HSTRING};
+use windows::Win32::UI::Shell::{
+    FOLDERID_ProgramFiles, FOLDERID_System, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC,
+    SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
+};
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows::core::{GUID, HSTRING, PCWSTR, w};
 
 const AUDIO: &str = "Audiosrv";
 const WAIT: Duration = Duration::from_secs(30);
@@ -53,6 +57,65 @@ pub fn program_files() -> io::Result<PathBuf> {
 
 fn system_tool(path: &str) -> io::Result<Command> {
     Ok(Command::new(known_folder(&FOLDERID_System)?.join(path)))
+}
+
+fn log_path() -> io::Result<PathBuf> {
+    Ok(program_files()?.join("Suzu").join("setup.log"))
+}
+
+/// Keeps why an elevated run failed. Only administrators can write there, so
+/// nobody can lead the file elsewhere.
+pub fn write_log(text: &str) -> io::Result<()> {
+    let path = log_path()?;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(path, text)
+}
+
+/// What a run that began after `start` left behind.
+pub fn read_log(start: std::time::SystemTime) -> Option<String> {
+    let path = log_path().ok()?;
+    let written = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    (written >= start && !text.trim().is_empty()).then_some(text)
+}
+
+/// Runs a program as administrator and waits for it. Windows asks the user
+/// first. Returns its exit code, or `None` if the user said no.
+pub fn run_elevated(program: &Path, arguments: &str) -> io::Result<Option<u32>> {
+    let _com = crate::Com::start();
+    let program = HSTRING::from(program);
+    let arguments = HSTRING::from(arguments);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(program.as_ptr()),
+        lpParameters: PCWSTR(arguments.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    // SAFETY: `info` has the right size and its texts are NUL-terminated and
+    // outlive the call. The process handle is ours, and is closed once.
+    unsafe {
+        if let Err(error) = ShellExecuteExW(&mut info) {
+            return if error.code() == ERROR_CANCELLED.to_hresult() {
+                Ok(None)
+            } else {
+                Err(error.into())
+            };
+        }
+        if info.hProcess.is_invalid() {
+            return Err(io::Error::other("the installer did not start"));
+        }
+        let mut code = 0;
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let result = GetExitCodeProcess(info.hProcess, &mut code);
+        let _ = CloseHandle(info.hProcess);
+        result?;
+        Ok(Some(code))
+    }
 }
 
 /// Creates a restore point unless ours is there already: each new one can push

@@ -132,6 +132,23 @@ impl Pc {
         )
     }
 
+    fn plan_repair(&self) -> io::Result<Vec<Step>> {
+        let new = self.root.join("new");
+        self.installer().plan_repair(
+            DAC_ID,
+            &new.join("suzu_apo.dll"),
+            &new.join("suzu-setup.exe"),
+        )
+    }
+
+    /// Returns how often Windows Audio was restarted.
+    fn repair(&self) -> u32 {
+        let mut fake = Fake::default();
+        let steps = self.plan_repair().unwrap();
+        self.installer().run(&steps, &mut fake).unwrap();
+        fake.restarts
+    }
+
     fn everything(&self) -> String {
         backup::export(self.hive(), "SOFTWARE").unwrap()
     }
@@ -532,12 +549,15 @@ fn exporting_real_keys() {
 #[test]
 fn the_link_shows_what_keeps_the_engine_out() {
     let pc = Pc::new();
-    let link = || link_in(pc.hive(), DAC_ID).unwrap();
+    let link = || link_in(pc.hive(), &pc.root.join("Suzu"), DAC_ID).unwrap();
     assert_eq!(link(), Link::Missing);
     pc.install_and_connect();
     assert_eq!(link(), Link::Connected);
     let other = format!("{{0.0.0.00000000}}.{OTHER}");
-    assert_eq!(link_in(pc.hive(), &other).unwrap(), Link::Missing);
+    assert_eq!(
+        link_in(pc.hive(), &pc.root.join("Suzu"), &other).unwrap(),
+        Link::Missing
+    );
 
     let properties = format!(r"{OUTPUTS}\{DAC}\Properties");
     for key in [effects(DAC), properties] {
@@ -549,5 +569,126 @@ fn the_link_shows_what_keeps_the_engine_out() {
     pc.hive().delete_value(AUDIO, UNSIGNED).unwrap();
     assert_eq!(link(), Link::Protected);
     pc.hive().delete_value(&effects(DAC), MODE_EFFECT).unwrap();
-    assert_eq!(link(), Link::Missing, "as after a driver update");
+    assert_eq!(link(), Link::Reset, "as after a driver update");
+    let installer = pc.installer();
+    let steps = installer.plan_uninstall().unwrap();
+    installer.run(&steps, &mut Fake::default()).unwrap();
+    assert_eq!(link(), Link::Missing, "the backup alone means nothing");
+}
+
+#[test]
+fn repair_installs_everything_at_once() {
+    let pc = Pc::new();
+    let before = pc.everything();
+    let steps = pc.plan_repair().unwrap();
+    assert_eq!(pc.everything(), before, "planning changes nothing");
+    assert_eq!(steps[0], Step::RestorePoint);
+    assert_eq!(steps.last(), Some(&Step::RestartAudio));
+    assert_eq!(pc.repair(), 1);
+    let repaired = pc.everything();
+
+    let other = Pc::new();
+    other.install_and_connect();
+    let same =
+        |text: &str, pc: &Pc| text.replace(&pc.root.display().to_string().replace('\\', r"\\"), "");
+    assert_eq!(same(&repaired, &pc), same(&other.everything(), &other));
+    assert_eq!(pc.plan_repair().unwrap(), [], "nothing is broken now");
+
+    let installer = pc.installer();
+    let steps = installer.plan_uninstall().unwrap();
+    installer.run(&steps, &mut Fake::default()).unwrap();
+    assert_eq!(pc.everything(), before);
+}
+
+#[test]
+fn repair_mends_what_was_reset_and_nothing_else() {
+    let pc = Pc::new();
+    pc.install_and_connect();
+    let good = pc.everything();
+    let backup = |pc: &Pc| fs::read(pc.root.join(format!(r"Suzu\backup\{DAC}.reg"))).unwrap();
+    let first = backup(&pc);
+    let breaks: [fn(&Pc); 6] = [
+        |pc| pc.hive().delete_value(&effects(DAC), MODE_EFFECT).unwrap(),
+        |pc| pc.hive().delete_value(AUDIO, UNSIGNED).unwrap(),
+        |pc| pc.hive().set(AUDIO, UNSIGNED, &Value::dword(0)).unwrap(),
+        |pc| {
+            let class = format!(r"SOFTWARE\Classes\CLSID\{CLSID}");
+            pc.hive().delete_key(&class).unwrap();
+        },
+        |pc| fs::remove_file(pc.root.join(r"Suzu\suzu_apo.dll")).unwrap(),
+        |_| {},
+    ];
+    for (i, broken) in breaks.iter().enumerate() {
+        broken(&pc);
+        let steps = pc.plan_repair().unwrap();
+        assert!(!steps.contains(&Step::RestorePoint));
+        assert_eq!(pc.repair(), u32::from(i != 5), "case {i}");
+        assert_eq!(pc.everything(), good, "case {i}");
+        assert_eq!(backup(&pc), first, "the first backup is kept");
+        assert_eq!(pc.plan_repair().unwrap(), []);
+    }
+
+    // Windows turns effects off after ten failures.
+    let properties = format!(r"{OUTPUTS}\{DAC}\Properties");
+    pc.hive()
+        .set(&properties, EFFECTS_OFF, &Value::dword(1))
+        .unwrap();
+    assert!(pc.plan_install().is_err());
+    assert_eq!(pc.repair(), 1);
+    let off = pc.hive().get(&properties, EFFECTS_OFF).unwrap();
+    assert_eq!(off, Some(Value::dword(0)));
+}
+
+#[test]
+fn repair_replaces_a_dll_that_is_in_use() {
+    let pc = Pc::new();
+    pc.install_and_connect();
+    let real = std::env::current_exe().unwrap();
+    let dll = pc.root.join(r"Suzu\suzu_apo.dll");
+    // Running it holds it the way Windows Audio does.
+    fs::copy(&real, &dll).unwrap();
+    let mut running = Command::new(&dll)
+        .args(["--ignored", "--exact", "sleeps"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(fs::write(&dll, "new").is_err(), "it is in use");
+    let mut steps = pc.plan_repair().unwrap();
+    assert!(matches!(steps.last(), Some(Step::Tidy(_))));
+    steps.pop();
+    let result = pc.installer().run(&steps, &mut Fake::default());
+    running.kill().unwrap();
+    running.wait().unwrap();
+    result.unwrap();
+    assert_eq!(fs::read(&dll).unwrap(), b"suzu_apo.dll");
+    // The old one goes now, or with the next repair.
+    assert_eq!(pc.repair(), 0);
+    assert_eq!(
+        pc.files(),
+        ["backup", "recover.ps1", "suzu-setup.exe", "suzu_apo.dll"]
+    );
+}
+
+#[test]
+#[ignore = "only for the test above"]
+fn sleeps() {
+    std::thread::sleep(std::time::Duration::from_secs(20));
+}
+
+#[test]
+fn repair_leaves_other_effects_alone() {
+    let pc = Pc::new();
+    let new = pc.root.join("new");
+    let other = format!("{{0.0.0.00000000}}.{OTHER}");
+    let result = pc.installer().plan_repair(
+        &other,
+        &new.join("suzu_apo.dll"),
+        &new.join("suzu-setup.exe"),
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("already has an effect")
+    );
 }

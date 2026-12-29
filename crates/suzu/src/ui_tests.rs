@@ -913,3 +913,70 @@ fn settings_show_what_the_engine_does() {
     assert!(shows(&window, "Running at 192 kHz, version 0.1.0"));
     assert!(window.repaint > Duration::from_secs(60), "it goes to sleep");
 }
+
+#[test]
+fn settings_offer_what_the_engine_needs() {
+    use crate::setup::{Job, Outcome};
+    use std::sync::Mutex;
+    static ASKED: Mutex<Vec<(Job, String)>> = Mutex::new(Vec::new());
+    static ANSWER: Mutex<Outcome> = Mutex::new(Outcome::Done);
+    let answer = |outcome| *ANSWER.lock().unwrap() = outcome;
+    let asked = || std::mem::take(&mut *ASKED.lock().unwrap());
+
+    let mut window = Window::with(bands(1));
+    window.app.run_setup = |job, output| {
+        ASKED.lock().unwrap().push((job, output.to_owned()));
+        ANSWER.lock().unwrap().clone()
+    };
+    window.app.model.set_devices(vec![device(DAC, true)]);
+    window.app.model.select_device(DAC);
+    window.app.page = Page::Settings;
+    type Look = fn(&str) -> Link;
+    let links: [(Look, Job); 5] = [
+        (|_| Link::Missing, Job::Install),
+        (|_| Link::Reset, Job::Repair),
+        (|_| Link::Protected, Job::Repair),
+        (|_| Link::EffectsOff, Job::Repair),
+        (|_| Link::Connected, Job::Uninstall),
+    ];
+    for (link, job) in links {
+        window.app.link = link;
+        window.app.engine_changed.store(true, Relaxed);
+        window.settle();
+        window.click(job.name());
+        window.settle();
+        assert!(asked().is_empty(), "it asks first");
+        window.click("Cancel");
+        window.settle();
+        assert!(window.app.dialog.is_none() && asked().is_empty());
+
+        window.click(job.name());
+        window.settle();
+        window.key(Modifiers::NONE, Key::Enter);
+        window.wait_for("the installer", |w| !w.app.setting_up);
+        assert_eq!(asked(), [(job, DAC.to_owned())]);
+        assert!(window.app.dialog.is_none());
+    }
+
+    // What it did shows by itself, without waiting for the engine to write.
+    window.app.link = |_| Link::Missing;
+    answer(Outcome::Refused);
+    window.click("Uninstall");
+    window.settle();
+    window.key(Modifiers::NONE, Key::Enter);
+    window.wait_for("Install", |w| w.has("Install") && !w.app.setting_up);
+    assert!(window.app.dialog.is_none(), "saying no is not an error");
+
+    answer(Outcome::Failed("no restore point was made".into()));
+    window.click("Install");
+    window.settle();
+    window.key(Modifiers::NONE, Key::Enter);
+    window.wait_for("the reason", |w| w.app.dialog.is_some());
+    let shows = |w: &Window, text: &str| w.texts.iter().any(|t| t.contains(text));
+    assert!(shows(&window, "Install didn't work") && shows(&window, "no restore point"));
+    asked();
+    answer(Outcome::Done);
+    window.click("Try again");
+    window.wait_for("the installer", |w| !w.app.setting_up);
+    assert_eq!(asked().len(), 1);
+}

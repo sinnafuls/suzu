@@ -12,6 +12,7 @@ mod live;
 mod model;
 mod number;
 mod settings;
+mod setup;
 mod sidebar;
 mod store;
 mod table;
@@ -63,12 +64,23 @@ fn main() -> eframe::Result {
             theme::apply(&cc.egui_ctx);
             let mut app = app::App::new(store.clone(), suzu_autoeq::Client::new(cache()));
             app.link = suzu_setup::install::link;
+            app.run_setup = setup::run;
             watch(&store, &cc.egui_ctx, &app);
             app.refresh();
             #[cfg(feature = "dev-tools")]
             if let Ok(search) = std::env::var("SUZU_FIND") {
                 app.open_finder(&cc.egui_ctx);
                 app.finder.search = search;
+            }
+            #[cfg(feature = "dev-tools")]
+            if let Ok(show) = std::env::var("SUZU_SETTINGS") {
+                app.page = app::Page::Settings;
+                app.dialog = match show.as_str() {
+                    "install" => Some(dialogs::Dialog::Setup(setup::Job::Install)),
+                    "repair" => Some(dialogs::Dialog::Setup(setup::Job::Repair)),
+                    "uninstall" => Some(dialogs::Dialog::Setup(setup::Job::Uninstall)),
+                    _ => None,
+                };
             }
             app.start_tray = tray::start;
             if app.model.state.show_tray {

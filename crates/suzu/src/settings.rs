@@ -3,6 +3,7 @@
 use eframe::egui::{Align2, CornerRadius, Id, Rect, ScrollArea, StrokeKind, Ui, pos2, vec2};
 
 use crate::app::App;
+use crate::dialogs::Dialog;
 use crate::icons::Icon;
 use crate::theme::*;
 use crate::widgets::{Kind, button_at, button_width, switch_at, text};
@@ -116,7 +117,20 @@ impl App {
             "EQ",
         );
 
-        section.row(ui, "Audio engine", &self.engine.details(), 0.0);
+        let job = self.engine.job();
+        let width = button_width(ui, job.name(), false);
+        let hint = if self.setting_up {
+            "Waiting for the installer\u{2026}".to_owned()
+        } else {
+            self.engine.details()
+        };
+        let place = section.row(ui, "Audio engine", &hint, width);
+        let possible = !self.setting_up && self.model.state.device.is_some();
+        ui.add_enabled_ui(possible, |ui| {
+            if button_at(ui, place, Kind::Secondary, None, job.name()).clicked() {
+                self.dialog = Some(Dialog::Setup(job));
+            }
+        });
         section.row(
             ui,
             "Exclusive mode",

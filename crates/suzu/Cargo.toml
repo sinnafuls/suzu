@@ -23,5 +23,6 @@ tray-icon.workspace = true
 
 [features]
 # For testing only: SUZU_ZOOM stands in for a display scale, and
-# SUZU_FIND opens the palette with that text in it.
+# SUZU_FIND opens the palette with that text in it. SUZU_SETTINGS opens that
+# page, with the dialog it names, such as "repair".
 dev-tools = []
