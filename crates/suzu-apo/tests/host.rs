@@ -29,14 +29,23 @@ type CanUnload = unsafe extern "system" fn() -> HRESULT;
 type Export = unsafe extern "system" fn() -> isize;
 
 fn dll_path() -> PathBuf {
-    std::env::var_os("SUZU_APO_DLL").map_or_else(
-        || {
-            std::env::current_exe()
-                .unwrap()
-                .with_file_name("suzu_apo.dll")
-        },
-        PathBuf::from,
-    )
+    if let Some(path) = std::env::var_os("SUZU_APO_DLL") {
+        return path.into();
+    }
+    const NAME: &str = "suzu_apo.dll";
+    let me = std::env::current_exe().unwrap();
+    let beside = me.with_file_name(NAME);
+    if beside.exists() {
+        return beside;
+    }
+    // Newer versions of Cargo build each target in `<package>/<hash>/out`.
+    let package = me.ancestors().nth(3).unwrap();
+    std::fs::read_dir(package)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("out").join(NAME))
+        .filter(|path| path.exists())
+        .max_by_key(|path| path.metadata().unwrap().modified().unwrap())
+        .unwrap_or_else(|| panic!("no {NAME} in {}", package.display()))
 }
 
 struct Dll {
