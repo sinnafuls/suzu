@@ -59,6 +59,12 @@ It takes the engine out without needing Suzu itself.
 | The EQ that plays now | `%ProgramData%\Suzu` |
 | Downloaded presets, safe to delete | `%LOCALAPPDATA%\Suzu` |
 
+## Install
+
+`suzu-0.1.0-setup.exe` puts the app in `C:\Program Files\Suzu\App` and a shortcut in the Start menu. It changes nothing about your sound: that starts with **Install** in Suzu's Settings. Windows warns about an unknown publisher, because Suzu is not signed.
+
+Removing Suzu in Windows' settings takes the audio engine out first. Your profiles stay.
+
 ## Build
 
 Needs Windows 11 (x64) and [Rust](https://rustup.rs) with the MSVC tools.
@@ -69,7 +75,7 @@ cargo build --release
 
 `suzu.exe`, `suzu-setup.exe` and `suzu_apo.dll` in `target\release` must stay together. `cargo test --workspace` never touches the real registry or audio service.
 
-After changing a dependency, run `packaging\licences.ps1`.
+`packaging\package.ps1` builds the installer with [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7. After changing a dependency, run `packaging\licences.ps1`.
 
 ## Licence
 

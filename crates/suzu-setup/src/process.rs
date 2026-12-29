@@ -88,6 +88,11 @@ impl Instance {
         Ok((!existed).then_some(Self(handle)))
     }
 
+    /// Shows that Suzu runs, however many of it there are.
+    pub fn mark(name: &str) -> io::Result<Self> {
+        mutex(name).map(|(handle, _)| Self(handle))
+    }
+
     pub fn is_running(name: &str) -> bool {
         matches!(mutex(name), Ok((_, true)))
     }
@@ -229,6 +234,17 @@ mod tests {
 
     fn name(what: &str) -> String {
         format!("suzu-test-{what}-{}", std::process::id())
+    }
+
+    #[test]
+    fn a_mark_lasts_until_the_last_one_ends() {
+        let name = name("mark");
+        let window = Instance::mark(&name).unwrap();
+        let tray = Instance::mark(&name).unwrap();
+        drop(window);
+        assert!(Instance::is_running(&name));
+        drop(tray);
+        assert!(!Instance::is_running(&name));
     }
 
     #[test]

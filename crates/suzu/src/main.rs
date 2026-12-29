@@ -33,10 +33,14 @@ use eframe::egui;
 use suzu_setup::process::{Instance, show_window};
 
 const WINDOW_TITLE: &str = "Suzu";
+/// `packaging/suzu.iss` looks for this name.
+const RUNNING: &str = "Suzu-running";
 /// The name winit gives its windows.
 const WINDOW_CLASS: &str = "Window Class";
 
 fn main() -> eframe::Result {
+    // Without it the installer only cannot ask to close Suzu first.
+    let _running = Instance::mark(RUNNING);
     let store = store();
     if std::env::args_os().any(|argument| argument == "--tray") {
         tray::run(&store);
