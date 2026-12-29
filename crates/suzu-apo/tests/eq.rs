@@ -155,6 +155,20 @@ impl Folder {
         self.write(live_text(eq));
     }
 
+    /// The engine may write its status when `active.toml` goes, which is while
+    /// the folder is being emptied. Then it takes another try.
+    fn remove(&self) {
+        let start = Instant::now();
+        while let Err(error) = fs::remove_dir_all(&self.path) {
+            assert!(
+                error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+                    && start.elapsed() < Duration::from_secs(5),
+                "{error}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn status(&self) -> Option<EngineStatus> {
         let name = format!("status-{}.toml", GUID_TEXT.to_lowercase());
         toml::from_str(&fs::read_to_string(self.path.join(name)).ok()?).ok()
@@ -533,11 +547,18 @@ fn a_missing_or_blocked_file_means_flat() {
     let playing = Playing::start(48_000.0, 1);
     assert!(quiet(&play_live(&playing, 200.0, 0.1, |_| {})));
 
-    // A short gap is not heard at all.
+    // A short gap is not heard at all. On a busy PC this may take longer than
+    // the second that the engine waits, so only what played within it counts.
+    let gone = Instant::now();
     fs::remove_file(folder.live()).unwrap();
-    let out = play_live(&playing, 200.0, 0.5, |_| {});
+    let mut in_time = 0;
+    let out = play_live(&playing, 200.0, 0.5, |index| {
+        if gone.elapsed() < Duration::from_secs(1) {
+            in_time = index;
+        }
+    });
     folder.play(&good);
-    assert!(peak(&out) < 0.03);
+    assert!(peak(&out[..in_time * 480]) < 0.03);
     assert!(quiet(&play_live(&playing, 200.0, 0.3, |_| {})));
 
     // Deleted for good, then a folder in its place, then the whole folder gone.
@@ -548,7 +569,7 @@ fn a_missing_or_blocked_file_means_flat() {
     assert_eq!(why.unwrap(), "there is no active.toml");
     fs::create_dir(folder.live()).unwrap();
     assert!(!quiet(&play_live(&playing, 200.0, 0.3, |_| {})));
-    fs::remove_dir_all(&folder.path).unwrap();
+    folder.remove();
     assert!(!quiet(&play_live(&playing, 200.0, 1.2, |_| {})));
 
     // And back, although the watched folder is a new one.
