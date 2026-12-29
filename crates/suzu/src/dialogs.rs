@@ -92,14 +92,14 @@ impl App {
         let frame = Frame::new()
             .fill(SURFACE)
             .stroke(line(BORDER))
-            .corner_radius(PANEL_RADIUS)
-            .inner_margin(Margin::same(16));
+            .corner_radius(DIALOG_RADIUS)
+            .inner_margin(Margin::same(20));
         let modal = Modal::new(Id::unique("dialog"))
-            .backdrop_color(Color32::from_black_alpha(150))
+            .backdrop_color(Color32::from_black_alpha(153))
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width(380.0);
-                ui.spacing_mut().item_spacing.y = 12.0;
+                ui.set_width(400.0);
+                ui.spacing_mut().item_spacing.y = 10.0;
                 let iems = self.model.iems();
                 let output = self.model.device_name();
                 match &mut dialog {
@@ -184,7 +184,8 @@ fn names_dialog(
 ) -> Answer {
     title(ui, heading);
     name_fields(ui, names, iems);
-    buttons(ui, accept, !names.name.trim().is_empty())
+    let ready = !names.name.trim().is_empty();
+    buttons(ui, Kind::Primary, accept, ready)
 }
 
 fn setup_dialog(ui: &mut Ui, job: Job, output: &str) -> Answer {
@@ -220,13 +221,18 @@ fn setup_dialog(ui: &mut Ui, job: Job, output: &str) -> Answer {
     for words in words {
         note(ui, words, TEXT2);
     }
-    buttons(ui, job.name(), true)
+    let kind = if job == Job::Uninstall {
+        Kind::Danger
+    } else {
+        Kind::Primary
+    };
+    buttons(ui, kind, job.name(), true)
 }
 
 fn setup_failed(ui: &mut Ui, job: Job, why: &str) -> Answer {
     title(ui, &format!("{} didn't work", job.name()));
     code(ui, why);
-    buttons(ui, "Try again", true)
+    buttons(ui, Kind::Primary, "Try again", true)
 }
 
 fn name_fields(ui: &mut Ui, names: &mut Names, iems: &[String]) {
@@ -300,13 +306,14 @@ fn import_dialog(ui: &mut Ui, import: &mut Import, iems: &[String]) -> Answer {
     }
     buttons(
         ui,
+        Kind::Primary,
         "Create profile",
         !empty && !import.names.name.trim().is_empty(),
     )
 }
 
 /// Cancel and accept. Enter accepts, unless a button has the focus.
-fn buttons(ui: &mut Ui, accept: &str, allowed: bool) -> Answer {
+fn buttons(ui: &mut Ui, kind: Kind, accept: &str, allowed: bool) -> Answer {
     let mut answer = Answer::Open;
     let mut on_button = false;
     ui.allocate_ui_with_layout(
@@ -314,7 +321,7 @@ fn buttons(ui: &mut Ui, accept: &str, allowed: bool) -> Answer {
         Layout::right_to_left(Align::Center),
         |ui| {
             ui.add_enabled_ui(allowed, |ui| {
-                let response = button(ui, Kind::Primary, accept);
+                let response = button(ui, kind, accept);
                 on_button |= response.has_focus();
                 if response.clicked() {
                     answer = Answer::Accept;

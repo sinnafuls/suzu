@@ -1,112 +1,98 @@
 //! The settings page.
 
-use eframe::egui::{Align2, CornerRadius, Id, Rect, ScrollArea, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{Align2, Id, Rect, ScrollArea, StrokeKind, Ui, pos2, vec2};
 
 use crate::app::App;
 use crate::dialogs::Dialog;
 use crate::icons::Icon;
 use crate::theme::*;
-use crate::widgets::{Kind, button_at, button_width, switch_at, text};
+use crate::widgets::{Kind, button_at, button_width, switch_at, text, text_width};
 
 const LICENCES: &str = "Suzu: MIT or Apache-2.0. AutoEq presets: MIT. Hanken Grotesk: SIL OFL 1.1.";
 
-/// Rows in one bordered box.
+/// Rows in one card. Each takes its space as it is added.
 struct Section {
-    rect: Rect,
-    next: f32,
-    rows: usize,
+    rows: Option<Rect>,
 }
 
-const ROW_HEIGHT: f32 = 48.0;
-
 impl Section {
-    fn new(ui: &mut Ui, heading: &str, rows: usize) -> Self {
+    fn new(ui: &mut Ui, heading: &str) -> Self {
+        ui.add_space(10.0);
         let (_, title) = ui.allocate_space(vec2(ui.available_width(), 18.0));
-        text(
-            ui,
-            title,
-            Align2::LEFT_CENTER,
-            heading,
-            self::heading(),
-            TEXT,
-        );
-        ui.add_space(8.0);
-        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT * rows as f32));
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(PANEL_RADIUS),
-            line(BORDER),
-            StrokeKind::Inside,
-        );
-        ui.add_space(18.0);
-        Self {
-            rect,
-            next: rect.top(),
-            rows,
-        }
+        text(ui, title, Align2::LEFT_CENTER, heading, medium(), TEXT);
+        ui.add_space(10.0);
+        Self { rows: None }
     }
 
     /// Draws a label and hint, and returns where a control of `width` goes.
-    fn row(&mut self, ui: &Ui, label: &str, hint: &str, width: f32) -> Rect {
-        let row = Rect::from_min_size(
-            pos2(self.rect.left(), self.next),
-            vec2(self.rect.width(), ROW_HEIGHT),
-        );
-        self.next = row.bottom();
-        self.rows -= 1;
-        if self.rows > 0 {
-            ui.painter().hline(
-                row.shrink(1.0).x_range(),
-                row.bottom() - 0.5,
-                line(ROW_LINE),
-            );
+    fn row(&mut self, ui: &mut Ui, label: &str, hint: &str, width: f32) -> Rect {
+        let height = if hint.is_empty() {
+            SETTING_ROW
+        } else {
+            SETTING_ROW + 6.0
+        };
+        let (_, row) = ui.allocate_space(vec2(ui.available_width(), height));
+        if self.rows.is_some() {
+            ui.painter()
+                .hline(row.shrink(1.0).x_range(), row.top() + 0.5, line(ROW_LINE));
         }
+        self.rows = Some(self.rows.map_or(row, |rows| rows.union(row)));
         let control = Rect::from_min_size(
             pos2(row.right() - 12.0 - width, row.center().y - CONTROL / 2.0),
             vec2(width, CONTROL),
         );
         let area = Rect::from_min_max(
-            row.min + vec2(12.0, 0.0),
-            pos2(control.left() - 16.0, row.bottom()),
+            row.min + vec2(12.0, 6.0),
+            pos2(control.left() - 16.0, row.bottom() - 6.0),
         );
         if hint.is_empty() {
             text(ui, area, Align2::LEFT_CENTER, label, body(), TEXT);
         } else {
-            let (upper, lower) = area.split_top_bottom_at_fraction(0.5);
-            text(ui, upper, Align2::LEFT_BOTTOM, label, body(), TEXT);
-            text(ui, lower, Align2::LEFT_TOP, hint, small(), TEXT3);
+            let (upper, lower) = area.split_top_bottom_at_y(area.top() + 18.0);
+            text(ui, upper, Align2::LEFT_CENTER, label, body(), TEXT);
+            text(ui, lower, Align2::LEFT_CENTER, hint, small(), TEXT3);
         }
         control
+    }
+
+    /// The border around its rows.
+    fn end(self, ui: &Ui) {
+        if let Some(rows) = self.rows {
+            ui.painter()
+                .rect_stroke(rows, CARD_RADIUS, line(BORDER), StrokeKind::Inside);
+        }
     }
 }
 
 impl App {
     pub fn settings(&mut self, ui: &mut Ui, area: Rect) {
-        let inner = Rect::from_min_max(area.min + vec2(24.0, 0.0), area.max - vec2(8.0, 0.0));
+        let inner =
+            Rect::from_min_max(area.min + vec2(PAGE_MARGIN, 0.0), area.max - vec2(8.0, 0.0));
         crate::widgets::region(ui, inner, "settings", |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.set_max_width((inner.width() - 16.0).min(640.0));
-                ui.add_space(16.0);
+                ui.set_max_width((inner.width() - 8.0).min(PAGE_WIDTH));
+                ui.add_space(6.0);
                 self.sound_section(ui);
                 self.tray_section(ui);
                 self.files_section(ui);
                 about_section(ui);
+                ui.add_space(PAGE_MARGIN);
             });
         });
     }
 
     fn sound_section(&mut self, ui: &mut Ui) {
-        let mut section = Section::new(ui, "Sound", 4);
+        let mut section = Section::new(ui, "Sound");
         let label = self.device_label();
-        let width = (crate::widgets::text_width(ui, &label, body()) + 40.0).min(260.0);
+        let width = (text_width(ui, &label, medium()) + 42.0).ceil().min(260.0);
         let place = section.row(
             ui,
             "Output",
             "Each output remembers its last profile",
             width,
         );
-        self.device_menu(ui, place, &label, true);
+        self.device_menu(ui, place, &label, "output, settings");
 
         let place = section.row(ui, "EQ", "", 32.0);
         switch_at(
@@ -137,10 +123,11 @@ impl App {
             "Apps that use ASIO or WASAPI exclusive mode bypass the EQ",
             0.0,
         );
+        section.end(ui);
     }
 
     fn tray_section(&mut self, ui: &mut Ui) {
-        let mut section = Section::new(ui, "Tray", 2);
+        let mut section = Section::new(ui, "Tray");
         let hint = "Switch profiles from the taskbar, also with this window closed";
         let place = section.row(ui, "Show tray icon", hint, 32.0);
         let id = Id::unique("show tray");
@@ -168,10 +155,11 @@ impl App {
                 self.autostarts = (self.autostart.is_on)();
             }
         });
+        section.end(ui);
     }
 
     fn files_section(&mut self, ui: &mut Ui) {
-        let mut section = Section::new(ui, "Files", 1);
+        let mut section = Section::new(ui, "Files");
         let folder = self.model.store().profiles_dir();
         let width = button_width(ui, "Open folder", true);
         let place = section.row(ui, "Profiles", &folder.display().to_string(), width);
@@ -188,11 +176,12 @@ impl App {
                 .and_then(|()| std::process::Command::new("explorer").arg(&folder).spawn());
             self.check("Couldn't open the folder", result.map(|_| ()));
         }
+        section.end(ui);
     }
 }
 
 fn about_section(ui: &mut Ui) {
-    let mut section = Section::new(ui, "About", 2);
+    let mut section = Section::new(ui, "About");
     section.row(
         ui,
         "Suzu",
@@ -200,4 +189,5 @@ fn about_section(ui: &mut Ui) {
         0.0,
     );
     section.row(ui, "Licences", LICENCES, 0.0);
+    section.end(ui);
 }

@@ -51,7 +51,7 @@ impl Window {
         let mut window = Self {
             app,
             ctx,
-            size: vec2(920.0, 600.0),
+            size: vec2(1180.0, 720.0),
             time: 0.0,
             controls: HashMap::new(),
             repaint: Duration::ZERO,
@@ -663,10 +663,13 @@ fn nothing_leaves_the_window_at_its_smallest() {
                     "Your changes",
                     "Import",
                     "Save",
-                    "Minimize",
-                    "Maximize",
-                    "Close",
+                    "Minimise",
+                    "Maximise",
+                    "Close window",
                 ];
+                let (auto, eq) = (window.controls["Auto preamp"], window.controls["EQ"]);
+                // Between them is room for the warning about clipping.
+                assert!(auto.right() + 24.0 <= eq.left(), "overlap at {size:?}");
                 for pair in order.windows(2) {
                     let (a, b) = (window.controls[pair[0]], window.controls[pair[1]]);
                     assert!(a.right() <= b.left() + 0.5, "{pair:?} overlap at {size:?}");
@@ -1014,4 +1017,69 @@ fn settings_offer_what_the_engine_needs() {
     window.click("Try again");
     window.wait_for("the installer", |w| !w.app.setting_up);
     assert_eq!(asked().len(), 1);
+}
+
+#[test]
+fn a_narrow_window_keeps_everything_within_reach() {
+    let mut window = Window::with(bands(1));
+    window.app.model.create("IEM", "Two", bands(2)).unwrap();
+    window.settle();
+    assert!(window.has("One"), "wide: the profiles are in the sidebar");
+    window.size.x = 920.0;
+    window.settle();
+    assert!(!window.has("One") && window.controls["Settings"].width() < 40.0);
+
+    window.click("Profiles");
+    window.settle();
+    assert_eq!(window.repaint, Duration::MAX);
+    window.click("IEM");
+    window.settle();
+    assert!(window.has("Two") && !window.has("One"), "folded away");
+    window.click("IEM");
+    window.click("One");
+    window.settle();
+    assert_eq!(window.app.model.active().unwrap().name, "One");
+    assert!(!window.has("Two"), "choosing closes it");
+
+    // The menu of a row works on top of the list.
+    window.click("Profiles");
+    window.settle();
+    window.move_to(window.at("Two"));
+    window.button(PointerButton::Secondary, true);
+    window.button(PointerButton::Secondary, false);
+    window.settle();
+    window.click("Delete");
+    window.settle();
+    assert_eq!(window.app.model.profiles.len(), 1);
+    assert!(!window.app.profiles_open);
+    window.click("Undo");
+    assert_eq!(window.app.model.profiles.len(), 2);
+
+    let leave: [fn(&mut Window); 3] = [
+        |w| w.click("Profiles"),
+        |w| w.click("Response graph"),
+        |w| w.key(Modifiers::NONE, Key::Escape),
+    ];
+    for leave in leave {
+        window.click("Profiles");
+        window.settle();
+        assert!(window.has("One"));
+        leave(&mut window);
+        window.settle();
+        assert!(!window.has("One"));
+    }
+    window.click("EQ");
+    assert!(!window.app.model.state.eq_on);
+    window.click("Settings");
+    assert!(window.app.page == Page::Settings);
+}
+
+#[test]
+fn an_error_stays_until_it_is_dismissed() {
+    let mut window = Window::new();
+    window.app.error("Couldn't do it".into());
+    window.settle();
+    assert!(window.texts.iter().any(|t| t == "Couldn't do it"));
+    window.click("Dismiss");
+    assert!(window.app.toast.is_none());
 }

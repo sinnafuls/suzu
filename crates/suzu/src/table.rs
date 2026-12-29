@@ -49,9 +49,8 @@ fn cell(row: Rect, (left, right): (f32, f32)) -> Rect {
 
 pub fn header(ui: &Ui, rect: Rect) {
     let columns = columns(rect);
-    ui.painter().rect_filled(rect, 0, SURFACE);
     ui.painter()
-        .hline(rect.x_range(), rect.bottom() - 0.5, line(ROW_LINE));
+        .hline(rect.x_range(), rect.bottom() - 0.5, line(BORDER));
     let label = |x, align, name| {
         text(
             ui,
@@ -82,7 +81,8 @@ pub fn rows(
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         let mut remove = None;
         for index in 0..eq.bands.len() {
-            let (rect, response) = ui.allocate_exact_size(vec2(area.width(), ROW), Sense::CLICK);
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(area.width(), TABLE_ROW), Sense::CLICK);
             let is_selected = *selected == Some(index);
             if is_selected {
                 ui.painter().rect_filled(rect, 0, SELECTED);
@@ -105,7 +105,7 @@ pub fn rows(
         if let Some(index) = remove {
             remove_band(eq, selected, index);
         }
-        let (row, _) = ui.allocate_exact_size(vec2(area.width(), ROW + 6.0), Sense::hover());
+        let (row, _) = ui.allocate_exact_size(vec2(area.width(), TABLE_ROW + 4.0), Sense::hover());
         let full = eq.bands.len() >= MAX_BANDS;
         ui.add_enabled_ui(editable && !full, |ui| {
             let size = vec2(button_width(ui, "Add band", true), CONTROL);

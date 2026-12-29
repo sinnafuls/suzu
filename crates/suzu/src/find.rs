@@ -19,7 +19,7 @@ use crate::store::Source;
 use crate::theme::*;
 use crate::widgets::{focus_ring, text, text_box};
 
-const WIDTH: f32 = 520.0;
+const WIDTH: f32 = 560.0;
 /// Headings are as tall as results, so that long lists stay cheap to draw.
 const ROW: f32 = 34.0;
 /// Suggestions of one kind while nothing is typed.
@@ -421,7 +421,7 @@ impl App {
         let frame = Frame::new()
             .fill(SURFACE)
             .stroke(line(BORDER))
-            .corner_radius(PANEL_RADIUS)
+            .corner_radius(DIALOG_RADIUS)
             .inner_margin(Margin::same(20));
         let modal = Modal::new(Id::unique("find"))
             .backdrop_color(Color32::from_black_alpha(153))
@@ -518,7 +518,7 @@ impl App {
         }
     }
 
-    /// The search box of the sidebar. Opens the palette.
+    /// The search box of the sidebar, or its icon. Opens the palette.
     pub fn find_button(&mut self, ui: &mut Ui, rect: Rect) {
         let label = "Find an EQ";
         let response = ui.interact(rect, Self::id("find"), Sense::click());
@@ -527,12 +527,18 @@ impl App {
         ui.painter()
             .rect(rect, RADIUS, fill, line(BORDER), StrokeKind::Inside);
         focus_ring(ui, &response, rect, RADIUS);
-        let icon = pos2(rect.left() + 16.0, rect.center().y);
-        Icon::Search.paint(ui.painter(), icon, 16.0, TEXT3);
-        let inner = Rect::from_min_max(rect.min + vec2(32.0, 0.0), rect.max - vec2(8.0, 0.0));
-        text(ui, inner, Align2::LEFT_CENTER, label, body(), TEXT3);
-        text(ui, inner, Align2::RIGHT_CENTER, "Ctrl K", small(), TEXT3);
-        if response.clicked() {
+        let icon = if self.narrow {
+            rect.center()
+        } else {
+            pos2(rect.left() + 16.0, rect.center().y)
+        };
+        Icon::Search.paint(ui.painter(), icon, ICON, TEXT3);
+        if !self.narrow {
+            let inner = Rect::from_min_max(rect.min + vec2(32.0, 0.0), rect.max - vec2(8.0, 0.0));
+            text(ui, inner, Align2::LEFT_CENTER, label, body(), TEXT3);
+            text(ui, inner, Align2::RIGHT_CENTER, "Ctrl K", small(), TEXT3);
+        }
+        if response.on_hover_text("Find an EQ, Ctrl K").clicked() {
             self.open_finder(ui.ctx());
         }
     }

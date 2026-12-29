@@ -54,7 +54,7 @@ fn main() -> eframe::Result {
             .with_title(WINDOW_TITLE)
             .with_icon(window_icon())
             .with_decorations(false)
-            .with_inner_size([920.0, 600.0])
+            .with_inner_size([1180.0, 720.0])
             .with_min_inner_size([720.0, 480.0]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()

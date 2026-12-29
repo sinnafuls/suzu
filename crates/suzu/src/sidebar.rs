@@ -1,14 +1,15 @@
 //! Profiles, grouped by IEM.
 
 use eframe::egui::{
-    Align2, Popup, Rect, Role, ScrollArea, Sense, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    Align2, Popup, PopupCloseBehavior, Rect, RectAlign, Role, ScrollArea, Sense, StrokeKind, Ui,
+    WidgetInfo, pos2, vec2,
 };
 
 use crate::app::{App, Page, Toast};
 use crate::dialogs::Dialog;
 use crate::icons::Icon;
 use crate::theme::*;
-use crate::widgets::{focus_ring, menu_item, menu_width, region, switch_at, text};
+use crate::widgets::{focus_ring, menu_item, menu_width, region, text};
 use crate::window::drag_area;
 
 enum Action {
@@ -23,77 +24,91 @@ enum Action {
 
 impl App {
     pub fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
+        let narrow = self.narrow;
         ui.painter().rect_filled(rect, 0, SURFACE);
         ui.painter()
             .vline(rect.right() - 0.5, rect.y_range(), line(BORDER));
         let top = Rect::from_min_size(rect.min, vec2(rect.width(), TITLE_BAR));
         drag_area(ui, top, "sidebar");
-        let mark =
-            Rect::from_center_size(pos2(rect.left() + 25.0, top.center().y), vec2(20.0, 20.0));
+        let x = if narrow {
+            top.center().x
+        } else {
+            top.left() + 26.0
+        };
+        let mark = Rect::from_center_size(pos2(x, top.center().y), vec2(20.0, 20.0));
         ui.painter()
             .rect_stroke(mark, 4, line(TEXT), StrokeKind::Inside);
         text(ui, mark, Align2::CENTER_CENTER, "Sn", small(), TEXT);
+        if !narrow {
+            let name = top.with_min_x(top.left() + 42.0);
+            text(ui, name, Align2::LEFT_CENTER, "Suzu", page_title(), TEXT);
+        }
 
-        let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 76.0), rect.max);
+        let settings = Rect::from_min_size(
+            rect.left_bottom() + vec2(8.0, -8.0 - CONTROL),
+            vec2(rect.width() - 16.0, CONTROL),
+        );
         let find = Rect::from_min_size(
             top.left_bottom() + vec2(8.0, 0.0),
-            vec2(rect.width() - 17.0, CONTROL),
+            vec2(rect.width() - 16.0, CONTROL),
         );
         self.find_button(ui, find);
-        let list = Rect::from_min_max(
-            pos2(rect.left(), find.bottom() + 8.0),
-            pos2(rect.right() - 1.0, foot.top()),
-        );
-        let action = region(ui, list, "profiles", |ui| self.profile_list(ui));
-
-        ui.painter()
-            .hline(rect.x_range(), foot.top() + 0.5, line(BORDER));
-        let row = |i: f32| {
-            let min = foot.min + vec2(8.0, 8.0 + 32.0 * i);
-            Rect::from_min_size(min, vec2(rect.width() - 16.0, CONTROL))
-        };
-        let label = if self.model.state.eq_on {
-            "EQ on"
+        let action = if narrow {
+            self.profiles_button(ui, find.translate(vec2(0.0, CONTROL + 8.0)))
         } else {
-            "EQ off"
+            let list = Rect::from_min_max(
+                pos2(rect.left(), find.bottom() + 8.0),
+                pos2(rect.right() - 1.0, settings.top() - 8.0),
+            );
+            region(ui, list, "profiles", |ui| self.profile_list(ui, 8.0))
         };
-        text(
-            ui,
-            row(0.0).shrink2(vec2(8.0, 0.0)),
-            Align2::LEFT_CENTER,
-            label,
-            body(),
-            TEXT,
-        );
-        let place =
-            Rect::from_min_size(row(0.0).right_top() - vec2(40.0, 0.0), vec2(32.0, CONTROL));
-        switch_at(
-            ui,
-            place,
-            Self::id("eq on"),
-            &mut self.model.state.eq_on,
-            "EQ",
-        );
 
         let open = self.page == Page::Settings;
-        if nav_row(ui, row(1.0), "Settings", Some(Icon::Settings), open, TEXT2).clicked() {
+        let icon = Some(Icon::Settings);
+        if nav_row(ui, settings, "Settings", icon, open, TEXT2, narrow).clicked() {
             self.page = if open { Page::Eq } else { Page::Settings };
         }
         if let Some(action) = action {
+            // Folding a group away is part of looking for a profile.
+            self.profiles_open &= matches!(action, Action::Collapse(_));
             self.run(ui, action);
         }
     }
 
-    fn profile_list(&self, ui: &mut Ui) -> Option<Action> {
+    /// The icon that opens the list of profiles beside a narrow sidebar.
+    fn profiles_button(&mut self, ui: &Ui, rect: Rect) -> Option<Action> {
+        let on = self.page == Page::Eq;
+        let icon = Some(Icon::Headphones);
+        let button = nav_row(ui, rect, "Profiles", icon, on, TEXT2, true);
+        let mut open = self.profiles_open ^ button.clicked();
+        let height = (ui.ctx().content_rect().height() - 160.0).min(420.0);
+        // Not kept in egui's memory, which would close it for the menu of a row.
+        let shown = Popup::from_response(&button)
+            .open_bool(&mut open)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .align(RectAlign::RIGHT_START)
+            .gap(12.0)
+            .show(|ui| {
+                ui.set_width(220.0);
+                ui.set_max_height(height);
+                self.profile_list(ui, 0.0)
+            });
+        self.profiles_open = open;
+        shown.and_then(|shown| shown.inner)
+    }
+
+    /// `margin` is what stays free on both sides.
+    fn profile_list(&self, ui: &mut Ui, margin: f32) -> Option<Action> {
         let mut action = None;
         ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
         let on_eq = self.page == Page::Eq;
         let active = self.model.active().map(|p| p.id.as_str());
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let shrink = [false, self.narrow];
+        ScrollArea::vertical().auto_shrink(shrink).show(ui, |ui| {
             let width = ui.available_width();
             let next = |ui: &mut Ui, height: f32| {
                 let (_, rect) = ui.allocate_space(vec2(width, height));
-                rect.shrink2(vec2(8.0, 0.0))
+                rect.shrink2(vec2(margin, 0.0))
             };
             let mut group: Option<&str> = None;
             let mut hidden = false;
@@ -104,7 +119,7 @@ impl App {
                     }
                     group = Some(&profile.iem);
                     hidden = self.model.state.collapsed.contains(&profile.iem);
-                    let rect = next(ui, 24.0);
+                    let rect = next(ui, GROUP_ROW);
                     if group_row(ui, rect, &profile.iem, hidden) {
                         action = Some(Action::Collapse(profile.iem.clone()));
                     }
@@ -119,7 +134,7 @@ impl App {
                 let label = format!("{}{star}", profile.name);
                 let response = ui
                     .push_id(&profile.id, |ui| {
-                        nav_row(ui, rect, &label, None, is_active && on_eq, TEXT2)
+                        nav_row(ui, rect, &label, None, is_active && on_eq, TEXT2, false)
                     })
                     .inner;
                 if response.clicked() {
@@ -152,11 +167,31 @@ impl App {
                 next(ui, 6.0);
             }
             let flat = next(ui, CONTROL);
-            if nav_row(ui, flat, "Flat", None, active.is_none() && on_eq, TEXT2).clicked() {
+            if nav_row(
+                ui,
+                flat,
+                "Flat",
+                None,
+                active.is_none() && on_eq,
+                TEXT2,
+                false,
+            )
+            .clicked()
+            {
                 action = Some(Action::Select(None));
             }
             let new = next(ui, CONTROL);
-            if nav_row(ui, new, "New profile", Some(Icon::Plus), false, TEXT3).clicked() {
+            if nav_row(
+                ui,
+                new,
+                "New profile",
+                Some(Icon::Plus),
+                false,
+                TEXT3,
+                false,
+            )
+            .clicked()
+            {
                 action = Some(Action::Edit(String::new(), false));
             }
         });
@@ -202,7 +237,6 @@ impl App {
                         text: format!("Deleted {}", profile.name),
                         error: false,
                         deleted: Some(profile),
-                        until: f64::INFINITY,
                     });
                 }
                 Err(error) => self.error(format!("Couldn't delete the profile: {error}")),
@@ -211,6 +245,7 @@ impl App {
     }
 }
 
+/// With `icon_only`, the label is a tooltip.
 fn nav_row(
     ui: &Ui,
     rect: Rect,
@@ -218,6 +253,7 @@ fn nav_row(
     icon: Option<Icon>,
     selected: bool,
     color: eframe::egui::Color32,
+    icon_only: bool,
 ) -> eframe::egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(("nav", label)), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
@@ -227,6 +263,11 @@ fn nav_row(
         (false, false) => (SURFACE, color, body()),
     };
     ui.painter().rect_filled(rect, RADIUS, fill);
+    if let (true, Some(icon)) = (icon_only, icon) {
+        icon.paint(ui.painter(), rect.center(), ICON, color);
+        focus_ring(ui, &response, rect.shrink(1.0), RADIUS);
+        return response.on_hover_text(label);
+    }
     let mut inner = rect.shrink2(vec2(8.0, 0.0));
     match icon {
         Some(icon) => {
@@ -251,7 +292,7 @@ fn group_row(ui: &Ui, rect: Rect, iem: &str, hidden: bool) -> bool {
     let name = if iem.is_empty() {
         "No IEM".to_owned()
     } else {
-        iem.to_uppercase()
+        iem.to_owned()
     };
     let response = ui.interact(rect, ui.scope_id().with(("group", iem)), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, !hidden, &name));

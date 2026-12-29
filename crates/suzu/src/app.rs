@@ -25,9 +25,6 @@ use crate::widgets::region;
 const WRITE_INTERVAL: f64 = 0.05;
 /// Scrolling and arrow keys count as one step until they pause this long.
 const STEP_PAUSE: f64 = 0.4;
-const TOAST_SECONDS: f64 = 10.0;
-
-pub const FOOTER: f32 = 40.0;
 
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::S);
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::O);
@@ -42,12 +39,12 @@ pub enum Page {
     Settings,
 }
 
+/// Stays until it is dismissed: each one is an error or offers something.
 pub struct Toast {
     pub text: String,
     pub error: bool,
     /// Set when the message offers to bring a profile back.
     pub deleted: Option<Profile>,
-    pub until: f64,
 }
 
 /// Results from file dialogs and the installer, which run on their own threads.
@@ -70,6 +67,10 @@ pub struct App {
     pub selected: Option<usize>,
     pub dialog: Option<Dialog>,
     pub toast: Option<Toast>,
+    /// The window is narrow: the sidebar shows icons only.
+    pub narrow: bool,
+    /// The profiles beside a narrow sidebar are shown.
+    pub profiles_open: bool,
     pub finder: Finder,
     graph: GraphState,
     /// Scroll the table to the selected band.
@@ -111,6 +112,8 @@ impl App {
             selected: None,
             dialog: None,
             toast: None,
+            narrow: false,
+            profiles_open: false,
             finder: Finder::new(autoeq),
             graph: GraphState::default(),
             reveal: false,
@@ -187,7 +190,6 @@ impl App {
             text,
             error: true,
             deleted: None,
-            until: f64::INFINITY,
         });
     }
 
@@ -212,7 +214,14 @@ impl App {
         self.look_at_engine();
 
         let full = ui.max_rect();
-        let side = Rect::from_min_size(full.min, vec2(SIDEBAR, full.height()));
+        self.narrow = full.width() < NARROW;
+        self.profiles_open &= self.narrow;
+        let width = if self.narrow {
+            SIDEBAR_COLLAPSED
+        } else {
+            SIDEBAR
+        };
+        let side = Rect::from_min_size(full.min, vec2(width, full.height()));
         let main = Rect::from_min_max(pos2(side.right(), full.top()), full.max);
         ui.painter().rect_filled(full, 0, BG);
         region(ui, main, "main", |ui| self.main(ui, main));
@@ -235,7 +244,7 @@ impl App {
             self.settings(ui, rest);
             return;
         }
-        let foot = Rect::from_min_max(pos2(rest.left(), rest.bottom() - FOOTER), rest.max);
+        let foot = Rect::from_min_max(pos2(rest.left(), rest.bottom() - ACTION_BAR), rest.max);
         rest.max.y = foot.top();
 
         let height = (rest.height() * 0.54).clamp(150.0, 480.0).round();
@@ -452,16 +461,6 @@ impl App {
         let now = ctx.input(|i| i.time);
         self.end_gesture(ctx, now);
         self.sync(ctx, now);
-        if let Some(toast) = &mut self.toast {
-            if !toast.error && toast.until == f64::INFINITY {
-                toast.until = now + TOAST_SECONDS;
-            }
-            if now >= toast.until {
-                self.toast = None;
-            } else if toast.until.is_finite() {
-                ctx.request_repaint_after(Duration::from_secs_f64(toast.until - now));
-            }
-        }
     }
 
     /// Makes one undo step out of a whole drag or run of wheel steps.

@@ -275,9 +275,9 @@ fn draw_grid(ui: &Ui, plot: &Plot, area: Rect) {
     }
 }
 
-/// The area between the curve and the 0 dB line, at 6% of the accent.
+/// The area between the curve and the 0 dB line, at 8% of the accent.
 fn fill(points: &[Pos2], zero: f32) -> Shape {
-    let color: Color32 = ACCENT.gamma_multiply(0.06);
+    let color: Color32 = ACCENT.gamma_multiply(0.08);
     let mut mesh = Mesh::default();
     let mut quad = |a: Pos2, b: Pos2| {
         let first = mesh.vertices.len() as u32;

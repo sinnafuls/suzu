@@ -1,4 +1,5 @@
-//! Colours, fonts and sizes, from the plan's token table.
+//! Colours, fonts and sizes. The same tokens as egui-kit, the template of all
+//! our apps (github.com/sinnafuls/egui-template), in its Black theme.
 
 use std::sync::Arc;
 
@@ -7,35 +8,59 @@ use eframe::egui::{
     Margin, Shadow, Stroke, TextStyle, Theme, Visuals, epaint::text::VariationCoords, vec2,
 };
 
+// Five colours make the theme. The rest is mixed from them.
 pub const BG: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
 pub const SURFACE: Color32 = Color32::from_rgb(0x0b, 0x0b, 0x0c);
 pub const TEXT: Color32 = Color32::from_rgb(0xf3, 0xf3, 0xf4);
 pub const ACCENT: Color32 = TEXT;
-pub const ON_ACCENT: Color32 = Color32::BLACK;
-pub const TEXT2: Color32 = Color32::from_rgb(0xc7, 0xc7, 0xc8);
-pub const TEXT3: Color32 = Color32::from_rgb(0x9e, 0x9e, 0x9f);
 pub const BORDER: Color32 = Color32::from_rgb(0x28, 0x28, 0x2b);
-pub const ROW_LINE: Color32 = Color32::from_rgb(0x19, 0x19, 0x1b);
-pub const HOVER: Color32 = Color32::from_rgb(0x0f, 0x0f, 0x0f);
-pub const SELECTED: Color32 = Color32::from_rgb(0x1d, 0x1d, 0x1d);
+
+pub const ON_ACCENT: Color32 = Color32::BLACK;
+pub const TEXT2: Color32 = mix(TEXT, 82);
+pub const TEXT3: Color32 = mix(TEXT, 65);
+pub const SELECTED: Color32 = mix(TEXT, 12);
+pub const HOVER: Color32 = mix(TEXT, 6);
+pub const ROW_LINE: Color32 = mix(BORDER, 62);
+pub const SUCCESS: Color32 = Color32::from_rgb(0x4c, 0xc3, 0x8a);
 pub const WARN: Color32 = Color32::from_rgb(0xf5, 0xb1, 0x4c);
 pub const ERR: Color32 = Color32::from_rgb(0xff, 0x8a, 0x7a);
-/// Not in the plan: the design's close button on hover.
 pub const CLOSE_HOVER: Color32 = Color32::from_rgb(0xc4, 0x2b, 0x1c);
 
 pub const TITLE_BAR: f32 = 40.0;
-pub const SIDEBAR: f32 = 184.0;
+pub const SIDEBAR: f32 = 168.0;
+pub const SIDEBAR_COLLAPSED: f32 = 48.0;
+/// Below this width the sidebar shows icons only.
+pub const NARROW: f32 = 1000.0;
+pub const ACTION_BAR: f32 = 48.0;
 pub const CONTROL: f32 = 28.0;
-pub const ROW: f32 = 30.0;
+pub const GROUP_ROW: f32 = 28.0;
+pub const TABLE_ROW: f32 = 32.0;
 pub const TABLE_HEADER: f32 = 28.0;
+pub const SETTING_ROW: f32 = 40.0;
+pub const PAGE_MARGIN: f32 = 16.0;
+pub const PAGE_WIDTH: f32 = 720.0;
+pub const ICON: f32 = 16.0;
 pub const RADIUS: u8 = 6;
-pub const PANEL_RADIUS: u8 = 8;
+pub const CARD_RADIUS: u8 = 8;
+pub const DIALOG_RADIUS: u8 = 10;
 pub const SWITCH_SECONDS: f32 = 0.1;
 
 pub const DISABLED: f32 = 0.4;
 
 const MEDIUM: &str = "medium";
 const SEMIBOLD: &str = "semibold";
+
+/// `percent` of `color` over the background.
+const fn mix(color: Color32, percent: u32) -> Color32 {
+    const fn channel(from: u8, to: u8, percent: u32) -> u8 {
+        ((from as u32 * (100 - percent) + to as u32 * percent + 50) / 100) as u8
+    }
+    Color32::from_rgb(
+        channel(BG.r(), color.r(), percent),
+        channel(BG.g(), color.g(), percent),
+        channel(BG.b(), color.b(), percent),
+    )
+}
 
 pub fn line(color: Color32) -> Stroke {
     Stroke::new(1.0, color)
@@ -51,10 +76,6 @@ pub fn small() -> FontId {
 
 pub fn medium() -> FontId {
     FontId::new(13.0, FontFamily::Name(MEDIUM.into()))
-}
-
-pub fn heading() -> FontId {
-    FontId::new(13.0, FontFamily::Name(SEMIBOLD.into()))
 }
 
 pub fn page_title() -> FontId {
@@ -95,11 +116,11 @@ fn visuals() -> Visuals {
     v.window_fill = SURFACE;
     v.extreme_bg_color = BG;
     v.window_stroke = line(BORDER);
-    v.window_corner_radius = CornerRadius::same(PANEL_RADIUS);
-    v.menu_corner_radius = CornerRadius::same(PANEL_RADIUS);
+    v.window_corner_radius = CornerRadius::same(DIALOG_RADIUS);
+    v.menu_corner_radius = CornerRadius::same(CARD_RADIUS);
     v.window_shadow = Shadow::NONE;
     v.popup_shadow = Shadow::NONE;
-    v.selection.bg_fill = Color32::from_rgb(0x3a, 0x3a, 0x3e);
+    v.selection.bg_fill = mix(ACCENT, 30);
     v.selection.stroke = line(TEXT);
     v.disabled_alpha = DISABLED;
     v.text_cursor.blink = false;

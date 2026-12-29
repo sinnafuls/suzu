@@ -11,6 +11,7 @@ use crate::theme::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Primary,
+    Danger,
     Secondary,
     Quiet,
 }
@@ -61,8 +62,8 @@ pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
 }
 
 pub fn button_width(ui: &Ui, label: &str, icon: bool) -> f32 {
-    let icon = if icon { 20.0 } else { 0.0 };
-    (text_width(ui, label, medium()) + icon + 22.0).ceil()
+    let icon = if icon { ICON + 6.0 } else { 0.0 };
+    (text_width(ui, label, medium()) + icon + 20.0).ceil()
 }
 
 pub fn button_at(ui: &mut Ui, rect: Rect, kind: Kind, icon: Option<Icon>, label: &str) -> Response {
@@ -79,7 +80,10 @@ pub fn button_at(ui: &mut Ui, rect: Rect, kind: Kind, icon: Option<Icon>, label:
             };
             (fill, fill, ON_ACCENT)
         }
-        Kind::Secondary => (if hot { SELECTED } else { SURFACE }, BORDER, TEXT),
+        Kind::Secondary | Kind::Danger => {
+            let color = if kind == Kind::Danger { ERR } else { TEXT };
+            (if hot { SELECTED } else { SURFACE }, BORDER, color)
+        }
         Kind::Quiet => {
             let fill = if hot { SELECTED } else { Color32::TRANSPARENT };
             (fill, Color32::TRANSPARENT, TEXT2)
@@ -87,11 +91,16 @@ pub fn button_at(ui: &mut Ui, rect: Rect, kind: Kind, icon: Option<Icon>, label:
     };
     ui.painter()
         .rect(rect, RADIUS, fill, line(border), StrokeKind::Inside);
-    let icon_width = if icon.is_some() { 20.0 } else { 0.0 };
+    let icon_width = if icon.is_some() { ICON + 6.0 } else { 0.0 };
     let galley = clipped(ui, label, medium(), color, rect.width() - icon_width - 8.0);
     let left = rect.center().x - (galley.size().x + icon_width) / 2.0;
     if let Some(icon) = icon {
-        icon.paint(ui.painter(), pos2(left + 7.0, rect.center().y), 14.0, color);
+        icon.paint(
+            ui.painter(),
+            pos2(left + ICON / 2.0, rect.center().y),
+            ICON,
+            color,
+        );
     }
     let top = rect.center().y - galley.size().y / 2.0;
     ui.painter()
@@ -114,6 +123,39 @@ pub fn icon_button_at(ui: &mut Ui, rect: Rect, id: Id, icon: Icon, name: &str) -
         ui.painter().rect_filled(rect, RADIUS, SELECTED);
     }
     icon.paint(ui.painter(), rect.center(), 16.0, TEXT2);
+    focus_ring(ui, &response, rect, RADIUS);
+    response
+}
+
+/// A button that stays lit while `on`. Flips it when clicked.
+pub fn toggle_button_at(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    on: &mut bool,
+    icon: Icon,
+    label: &str,
+    name: &str,
+) -> Response {
+    let mut response = ui.interact(rect, id, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *on, name));
+    let fill = match (*on, response.hovered()) {
+        (true, _) => SELECTED,
+        (false, true) => HOVER,
+        (false, false) => BG,
+    };
+    let color = if *on { TEXT } else { TEXT3 };
+    ui.painter()
+        .rect(rect, RADIUS, fill, line(BORDER), StrokeKind::Inside);
+    let inner = rect.shrink2(vec2(10.0, 0.0));
+    let at = pos2(inner.left() + ICON / 2.0, rect.center().y);
+    icon.paint(ui.painter(), at, ICON, color);
+    let words = inner.with_min_x(inner.left() + ICON + 6.0);
+    text(ui, words, Align2::LEFT_CENTER, label, medium(), color);
     focus_ring(ui, &response, rect, RADIUS);
     response
 }
@@ -165,14 +207,19 @@ pub fn menu_at<R>(
     };
     ui.painter()
         .rect(rect, RADIUS, fill, line(border), StrokeKind::Inside);
-    let inner = Rect::from_min_max(rect.min + vec2(8.0, 0.0), rect.max - vec2(24.0, 0.0));
-    let drawn = text(ui, inner, Align2::LEFT_CENTER, label, body(), TEXT);
-    let chevron = if bordered {
-        rect.right() - 14.0
+    let (pad, font) = if bordered {
+        (10.0, medium())
     } else {
-        drawn.right() + 12.0
+        (8.0, body())
     };
-    Icon::ChevronDown.paint(ui.painter(), pos2(chevron, rect.center().y), 12.0, TEXT2);
+    let inner = Rect::from_min_max(rect.min + vec2(pad, 0.0), rect.max - vec2(pad + 22.0, 0.0));
+    let drawn = text(ui, inner, Align2::LEFT_CENTER, label, font, TEXT);
+    let chevron = if bordered {
+        rect.right() - pad - ICON / 2.0
+    } else {
+        drawn.right() + 6.0 + ICON / 2.0
+    };
+    Icon::ChevronDown.paint(ui.painter(), pos2(chevron, rect.center().y), ICON, TEXT3);
     focus_ring(ui, &response, rect, RADIUS);
     let result = Popup::menu(&response).show(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -196,12 +243,12 @@ pub fn menu_item(ui: &mut Ui, label: &str, ticked: bool, color: Color32) -> bool
     if response.hovered() {
         ui.painter().rect_filled(rect, RADIUS, SELECTED);
     }
-    let inner = rect.shrink2(vec2(8.0, 0.0));
+    let inner = Rect::from_min_max(rect.min + vec2(30.0, 0.0), rect.max - vec2(8.0, 0.0));
     text(ui, inner, Align2::LEFT_CENTER, label, body(), color);
     if ticked {
         Icon::Check.paint(
             ui.painter(),
-            pos2(inner.right() - 6.0, rect.center().y),
+            pos2(rect.left() + 16.0, rect.center().y),
             14.0,
             TEXT2,
         );
@@ -251,25 +298,24 @@ pub fn text_box(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, wrong: bool
     response
 }
 
-/// Minimise, maximise and close, drawn as in the design.
-pub fn window_button(ui: &mut Ui, rect: Rect, name: &str, draw: &[&[[f32; 2]]]) -> Response {
+/// One of the three in the corner. `draw` gets its colour.
+pub fn window_button(
+    ui: &mut Ui,
+    rect: Rect,
+    name: &str,
+    closing: bool,
+    draw: impl FnOnce(&Ui, Pos2, Color32),
+) -> Response {
     let id = ui.scope_id().with(("window", name));
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-    let closing = name == "Close";
-    let mut color = TEXT2;
-    if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, 0, if closing { CLOSE_HOVER } else { SELECTED });
-        if closing {
-            color = Color32::WHITE;
-        }
-    }
-    let origin: Pos2 = (rect.center() - vec2(5.0, 5.0)).round();
-    for shape in draw {
-        let points = shape.iter().map(|p| origin + vec2(p[0], p[1])).collect();
-        ui.painter().line(points, line(color));
-    }
+    let (fill, color) = match (response.hovered(), closing) {
+        (false, _) => (Color32::TRANSPARENT, TEXT2),
+        (true, false) => (SELECTED, TEXT),
+        (true, true) => (CLOSE_HOVER, Color32::WHITE),
+    };
+    ui.painter().rect_filled(rect, 0, fill);
+    draw(ui, rect.center(), color);
     if response.has_focus() {
         ui.painter()
             .rect_stroke(rect, 0, (2.0, ACCENT), StrokeKind::Inside);
